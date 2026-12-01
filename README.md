@@ -22,7 +22,8 @@ tells a session what happened outside; the goal state records what the session i
 achieve and how far it is. Criteria can refer to the session's watches, but each project works
 without the other.
 
-**Status:** design only. See the [architecture](docs/architecture.md).
+**Status:** design only. See the [vision and goals](docs/vision.md) and the
+[architecture](docs/architecture.md).
 
 ## License
 

@@ -1,7 +1,7 @@
 # Agent guidance
 
-Read [docs/architecture.md](docs/architecture.md) first. It is the design; nothing is
-implemented yet.
+Read [docs/vision.md](docs/vision.md) and [docs/architecture.md](docs/architecture.md) first.
+They are the design; nothing is implemented yet.
 
 - Keep the boundary with the
   [session source watcher](https://github.com/cschneider/session-source-watcher): this project
