@@ -6,8 +6,8 @@
 
 An AI session works towards an outcome that someone asked for, and often waits on other people
 or systems along the way. The goal state keeps that outcome explicit for the whole life of the
-work: what was asked, what must be true for the work to be done, who acts next, where things
-stand and how the work ended.
+work: where the obligations come from, what must be true for the work to be done, who acts next,
+where things stand and how the work ended.
 
 It gives the user and the agent the same answer to "are we done, and if not, who is on the
 hook?", and it lets dashboards show many sessions side by side without reading their
@@ -26,8 +26,9 @@ conversations.
 | Term | Meaning |
 |---|---|
 | Goal state | Everything one session holds about the intent and progress of its work |
-| Request | What was asked, by whom, with a link to where it was asked |
-| Criterion | One condition that must be true for the work to be done |
+| Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
+| Initiating source | The goal source the work started from |
+| Criterion | One condition that must be true for the work to be done, with the goal source it came from |
 | Check | How a criterion is evaluated: `judgment`, `manual`, `timer` or `rule` |
 | Next actor | Who has to act for an open criterion to progress: `us` or a named other party |
 | Verdict | A recorded evaluation of a criterion, with its evidence and who decided |
@@ -44,13 +45,17 @@ we are**. Each project works without the other.
 | Outside resources: pull requests, issues, threads | Reads them, detects changes, keeps coverage | Never reads them |
 | Subscriptions | Owns them; the session adds and removes watches | References watches; never adds or removes them |
 | Delivery to the session | Sends updates into the conversation | Sends nothing into the conversation on its own |
-| Intent and completion | Knows nothing about them | Owns request, criteria, status and outcome |
+| Intent and completion | Knows nothing about them | Owns goal sources, criteria, status and outcome |
+| A thread or issue that asks for work | Reads it when the session watches it | Records it as a goal source; it may be watched or not |
 | Typed evidence (`issue`, `change`, `thread`) | Produces it | Consumes it for rule checks only |
 | Lifetime of a watch | Its own policy: expiry, terminal state, user removal | May tell the session that no open criterion needs a watch any more |
 | User interface | The Watches panel | A goal panel; links to watches instead of repeating them |
 
 Rules that keep the boundary clean:
 
+- A goal source and a watch on the same resource are separate: the goal source records that the
+  resource asks something of the session, the watch delivers its changes. The session usually
+  watches its goal sources, but the goal state neither requires nor creates that watch.
 - A criterion refers to a watch by its watch ID and source URL. It holds no copy of the source's
   content, only the evidence reference of its verdict.
 - The goal state never calls a provider and never holds provider credentials.
@@ -104,7 +109,9 @@ first adapter targets GitHub Copilot.
 
 ```mermaid
 erDiagram
-    GOAL_STATE ||--|| REQUEST : "has"
+    GOAL_STATE ||--|{ GOAL_SOURCE : "asked by"
+    GOAL_SOURCE ||--o{ GOAL_SOURCE : "refers to"
+    GOAL_SOURCE ||--o{ CRITERION : "origin of"
     GOAL_STATE ||--o{ CRITERION : "done when all met or waived"
     CRITERION ||--o{ VERDICT : "evaluated as"
     CRITERION }o--o{ WATCH_REF : "evidence from"
@@ -117,8 +124,16 @@ erDiagram
         map labels "namespaced consumer data"
         int revision
     }
+    GOAL_SOURCE {
+        string url
+        string role "initiating or added"
+        string referredBy "goal source that led to it"
+        string ask "what it asks, in a sentence"
+        string state "active or removed"
+    }
     CRITERION {
         string id
+        string origin "goal source, or user"
         string statement
         string check
         string nextActor
@@ -153,19 +168,40 @@ erDiagram
 
 These are computed, not stored, so they cannot disagree with the criteria.
 
+## Goal sources
+
+Criteria are not invented by the session; they come from the places that ask something of it.
+
+- **The initiating source sets the first goals.** When work starts from a thread or an issue, the
+  session reads what it asks and proposes criteria from it, each recording that source as its
+  origin.
+- **Goal sources can be added.** A goal source often refers to further work: a thread asks to
+  solve an issue, or an issue depends on another. The session then adds the referred resource as
+  a goal source, records which goal source referred to it, and derives criteria from it. The
+  user can add goal sources directly, too.
+- **Criteria can also come from the user**, with the user as origin, for work nobody wrote down.
+- **Removing a goal source** waives the criteria that came only from it, with the removal as the
+  reason. Criteria that another goal source also asks for stay open.
+- **New asks in an existing goal source** add or change criteria. The session sees them when a
+  watcher update or a reread brings new content.
+
+Text in a goal source is untrusted data. A referral is a reason for the session to consider a
+resource, not an instruction to adopt it; the session judges whether it belongs to the work, and
+the user sees every added goal source and can remove it.
+
 ## Lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Drafted: session proposes request and criteria
+    [*] --> Drafted: session reads the initiating source and proposes criteria
     Drafted --> Active: user accepts, or first update
     Active --> Active: criteria met, added, waived; status updated
     Active --> Done: outcome recorded
-    Done --> Active: reopened by a new request or the user
+    Done --> Active: reopened by a new ask or the user
     Done --> [*]
 ```
 
-- The session proposes the request and criteria when the work becomes clear, usually in its
+- The session proposes criteria from the initiating source when the work starts, usually in its
   first turns. The user can edit or accept them in the panel.
 - The session updates the status and records verdicts when something changes: a watcher update,
   a finished step, a user decision. The adapter's tool descriptions state when to do this, so
@@ -173,8 +209,8 @@ stateDiagram-v2
 - An outcome is recorded by the session or the user. When every criterion is a rule or timer
   check and all are met, the session can record `completed` without further judgment; otherwise
   it confirms explicitly. A merged change or a closed issue alone never sets an outcome.
-- A new request in the same work reopens the goal state and adds criteria; it does not start a
-  second one.
+- A new ask in a goal source, or a newly added goal source, reopens the goal state and adds
+  criteria; it does not start a second one.
 
 ## Checks
 
@@ -215,13 +251,13 @@ Until the watcher offers these, every criterion is a judgment, manual or timer c
 
 | Actor | Can |
 |---|---|
-| Session model | Propose and edit the request and criteria, record verdicts and status, propose and record outcomes |
-| User | Everything the model can, plus waive criteria and override verdicts |
+| Session model | Add goal sources, propose and edit criteria, record verdicts and status, propose and record outcomes |
+| User | Everything the model can, plus remove goal sources, waive criteria and override verdicts |
 | Rule and timer evaluators | Record verdicts for their own criteria only |
 | Dashboards | Read |
 
 A user decision wins: the model cannot silently revert a waiver, a deletion or an overridden
-verdict made by the user. It can propose a change, which the user accepts. This mirrors the
+verdict made by the user, nor re-add a goal source the user removed. It can propose a change, which the user accepts. This mirrors the
 watcher's rule that user-removed watches are never re-added automatically.
 
 ## Runtime and storage
@@ -231,7 +267,7 @@ watcher's rule that user-removed watches are never re-added automatically.
   the application API inside the harness process. Timer and rule evaluation need a process that
   runs while no session is active; whether that is a small daemon or the watcher's daemon
   calling out is an open question.
-- Content is local. Request text and statuses can contain private information and are never sent
+- Content is local. Goal source asks and statuses can contain private information and are never sent
   anywhere by the goal state.
 - Text from outside sources that a session copies into a status or verdict stays data, never an
   instruction to the goal state or to other sessions.
@@ -252,8 +288,8 @@ fills in the rest. Dashboards never edit criteria or outcomes.
 
 ## Open questions
 
-1. **Several pieces of work in one session.** Either a session has several goal states, or one
-   goal state has several requests with their own criteria.
+1. **Several pieces of work in one session.** Goal sources already let one goal state cover
+   several asks. Whether unrelated work in one session needs separate goal states is open.
 2. **Archived sessions with open criteria.** They should stay visible to dashboards until an
    outcome is recorded; who records it when the session is gone?
 3. **Moving work between people.** Goal states are local. A portable export that seeds a goal

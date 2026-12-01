@@ -26,8 +26,9 @@ systems. Their intent lives only in the conversation:
 
 ## Goals
 
-1. **A shared definition of done.** The agent and the user agree on explicit completion criteria
-   early in the work and keep them current as the work changes.
+1. **A shared definition of done.** Completion criteria come from the sources that ask for the
+   work: the thread or issue the work started from, and the sources it leads to. The agent and
+   the user agree on them early and keep them current as the work changes.
 2. **Always clear who acts next.** Every open criterion names who has to act, so each session
    can answer "needs me, waiting on others, or done" without reading its history.
 3. **Agents stay oriented.** The goal state is part of the agent's view whenever it decides what
@@ -60,7 +61,7 @@ systems. Their intent lives only in the conversation:
   agent says so.
 - **Explicit over inferred.** "Who acts next" and "done" are recorded, not guessed from the
   conversation.
-- **Small and stable.** A few concepts (request, criteria, status, outcome) that fit any kind of
+- **Small and stable.** A few concepts (goal sources, criteria, status, outcome) that fit any kind of
   work, from a pull request to an incident follow-up.
 
 ## Signs of success

@@ -10,9 +10,10 @@ and dashboards can show many sessions at a glance without reading their conversa
 
 Each session has one goal state:
 
-- **Request:** what was asked, by whom, and where.
-- **Completion criteria:** what must be true for the work to be done, how each is checked, and
-  who acts next.
+- **Goal sources:** where the work was asked for, starting with the thread or issue it came from,
+  plus sources those refer to.
+- **Completion criteria:** what must be true for the work to be done, which goal source asked for
+  it, how each is checked, and who acts next.
 - **Status:** where the work stands, in a sentence or two.
 - **Outcome:** how the work ended, with a reason.
 
