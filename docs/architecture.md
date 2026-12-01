@@ -28,7 +28,8 @@ conversations.
 | Goal state | Everything one session holds about the intent and progress of its work |
 | Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
 | Initiating source | The goal source the work started from |
-| Anchor | The part of a goal source a criterion comes from: a message, a comment, or a document section with its revision |
+| Scope | The parts of a goal source that ask something of this session; set or confirmed by the user |
+| Anchor | The part of a goal source a criterion comes from, always inside its scope: a message, a comment, or a document section with its revision |
 | Criterion | One condition that must be true for the work to be done, with the goal source it came from |
 | Check | How a criterion is evaluated: `judgment`, `manual`, `timer` or `rule` |
 | Next actor | Who has to act for an open criterion to progress: `us` or a named other party |
@@ -131,6 +132,8 @@ erDiagram
         string role "initiating or added"
         string referredBy "goal source that led to it"
         string ask "what it asks, in a sentence"
+        list scope "included and excluded anchors"
+        string scopeNote "one sentence on what is in scope"
         string state "active or removed"
     }
     CRITERION {
@@ -208,6 +211,30 @@ Criteria are not invented by the session; they come from the places that ask som
 - **Agreed sources weigh more.** Waiving a criterion that comes from a reviewed document records
   a deviation with a reason, and the session proposes to update the document. A criterion from a
   conversation can be waived with a plain reason.
+
+### Scope
+
+A goal source does not always ask everything of one session. A requirements document may cover
+several pieces of work, a thread may contain three asks of which this session handles one, and an
+issue may list acceptance criteria split across sessions. The **scope** of a goal source records
+which parts belong to this session.
+
+- **Form.** A list of anchors to include, optionally with anchors to exclude, and one sentence
+  describing the scope, such as "only the storage part; the user interface is separate work".
+  The sentence carries the intent when the scope does not follow section boundaries.
+- **Default.** Conversations and work items default to the whole source. For a large document the
+  session proposes a scope and the user confirms or edits it, instead of every requirement in it
+  becoming a goal.
+- **Criteria stay inside the scope.** The session derives criteria only from anchors inside the
+  scope; content outside it is not a goal of this session, whatever it asks for.
+- **Changes outside the scope are ignored.** When a goal source changes, the session considers only
+  changes inside the scope, and reads only the scoped parts.
+- **Changing the scope.** Narrowing it waives the criteria that fall outside, with "out of scope"
+  as the reason. Widening it lets the session derive criteria from the newly included parts.
+- **Scope survives revisions or is flagged.** If a scoped section is renamed or removed in a new
+  revision, the session flags the scope for the user instead of silently dropping or guessing it.
+- **The user decides scope.** The session proposes and the user confirms; the session does not
+  narrow a scope on its own to make work look finished.
 
 ### Moving goals
 
@@ -298,8 +325,8 @@ Until the watcher offers these, every criterion is a judgment, manual or timer c
 
 | Actor | Can |
 |---|---|
-| Session model | Add goal sources, propose and edit criteria, record verdicts and status, propose and record outcomes |
-| User | Everything the model can, plus remove goal sources, waive criteria and override verdicts |
+| Session model | Add goal sources, propose scopes, propose and edit criteria, record verdicts and status, propose and record outcomes |
+| User | Everything the model can, plus set scopes, remove goal sources, waive criteria and override verdicts |
 | Rule and timer evaluators | Record verdicts for their own criteria only |
 | Dashboards | Read |
 
