@@ -28,6 +28,7 @@ conversations.
 | Goal state | Everything one session holds about the intent and progress of its work |
 | Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
 | Initiating source | The goal source the work started from |
+| Anchor | The part of a goal source a criterion comes from: a message, a comment, or a document section with its revision |
 | Criterion | One condition that must be true for the work to be done, with the goal source it came from |
 | Check | How a criterion is evaluated: `judgment`, `manual`, `timer` or `rule` |
 | Next actor | Who has to act for an open criterion to progress: `us` or a named other party |
@@ -126,6 +127,7 @@ erDiagram
     }
     GOAL_SOURCE {
         string url
+        string kind "conversation, work item, document"
         string role "initiating or added"
         string referredBy "goal source that led to it"
         string ask "what it asks, in a sentence"
@@ -134,6 +136,9 @@ erDiagram
     CRITERION {
         string id
         string origin "goal source, or user"
+        string anchor "message, comment or section in the origin"
+        string revision "document revision it was derived from"
+        string documentedBy "link to the written goal, or proposed change"
         string statement
         string check
         string nextActor
@@ -184,6 +189,48 @@ Criteria are not invented by the session; they come from the places that ask som
   reason. Criteria that another goal source also asks for stay open.
 - **New asks in an existing goal source** add or change criteria. The session sees them when a
   watcher update or a reread brings new content.
+
+### Kinds of goal sources
+
+| Kind | Examples | Anchor | Changes |
+|---|---|---|---|
+| Conversation | A chat thread | A message | Often, by new messages and edits |
+| Work item | An issue or ticket | The description or a comment | Sometimes, by edits and comments |
+| Document | Requirements, an architecture or design document | A section or requirement ID, plus the revision | Rarely, by reviewed changes |
+| User | Said in the session | None | Only by the user; local until moved |
+
+- **A criterion points to its anchor**, not just to its goal source. A document can hold many
+  requirements of which a session implements only a few; the anchors record which ones.
+- **Criteria from documents record the revision** they were derived from. When the document
+  changes, the session compares only the anchored sections and updates the affected criteria.
+  The watcher reports that a document changed; the goal state records which revision each
+  criterion is based on.
+- **Agreed sources weigh more.** Waiving a criterion that comes from a reviewed document records
+  a deviation with a reason, and the session proposes to update the document. A criterion from a
+  conversation can be waived with a plain reason.
+
+### Moving goals
+
+A goal can move from where it was first stated to a more durable goal source. Typically the user
+adds a goal in the session and later asks the session to document it in the issue or in a
+document, so that it outlives the session and others can see it.
+
+1. The session writes the goal to the target with its own tools and permissions. The goal state
+   never writes to outside systems.
+2. The session records the move on the existing criterion: same criterion, new origin and anchor,
+   and a link to the written content. History shows where it moved from.
+3. When the written content arrives as a change of that goal source, the session recognizes it by
+   that link and does not derive a second criterion from it.
+
+- **A move happens only at the user's request**, because it writes to an outside system. The goal
+  state can point out criteria that exist only locally; it never starts a move.
+- **A move completes only with a link to the written content.** If the write fails or cannot be
+  verified, the criterion keeps its previous origin.
+- **Documents changed by review move in two steps.** While the proposed change is open, the
+  criterion points to it as proposed; once it is merged, the document at that revision becomes
+  the origin. If the change is rejected, the criterion keeps its previous origin.
+- **After a move the written goal is authoritative.** Edits to it or its removal change the
+  criterion like any other change in a goal source.
 
 Text in a goal source is untrusted data. A referral is a reason for the session to consider a
 resource, not an instruction to adopt it; the session judges whether it belongs to the work, and
@@ -292,8 +339,9 @@ fills in the rest. Dashboards never edit criteria or outcomes.
    several asks. Whether unrelated work in one session needs separate goal states is open.
 2. **Archived sessions with open criteria.** They should stay visible to dashboards until an
    outcome is recorded; who records it when the session is gone?
-3. **Moving work between people.** Goal states are local. A portable export that seeds a goal
-   state in another person's session would let open work change hands.
+3. **Moving work between people.** Goal states are local. Criteria that come from shared goal
+   sources can be derived again by another person's session from those sources; local criteria
+   and verdicts need an export that seeds the other session.
 4. **Timer and rule runtime.** A separate small daemon, or an extension point in the watcher
    daemon.
 5. **How strongly to prompt the model.** Tool descriptions should make the model propose criteria
