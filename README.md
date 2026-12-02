@@ -1,14 +1,14 @@
-# Session goal state
+# Session Completion State
 
 **Keep an AI session's goal explicit: what was asked, what must be true to be done, who acts
 next, and how the work ended.**
 
 Long-running work waits on reviewers, colleagues and other systems. Somewhere along the way it
 becomes unclear what "done" means, who is on the hook, and whether anything is still open. The
-goal state keeps that explicit for each session, so the user and the agent see the same answer,
+completion state keeps that explicit for each session, so the user and the agent see the same answer,
 and dashboards can show many sessions at a glance without reading their conversations.
 
-Each session has one goal state:
+Each session has one completion record:
 
 - **Goal sources:** where the work was asked for, starting with the thread or issue it came from,
   plus sources those refer to.
@@ -17,9 +17,9 @@ Each session has one goal state:
 - **Status:** where the work stands, in a sentence or two.
 - **Outcome:** how the work ended, with a reason.
 
-The goal state complements the
+Session Completion State complements the
 [session source watcher](https://github.com/cschneider/session-source-watcher). The watcher
-tells a session what happened outside; the goal state records what the session is trying to
+tells a session what happened outside; the completion record shows what the session is trying to
 achieve and how far it is. Criteria can refer to the session's watches, but each project works
 without the other.
 
