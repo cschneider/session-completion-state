@@ -19,9 +19,8 @@ Each session has one completion record:
 
 Session Completion State complements the
 [session source watcher](https://github.com/cschneider/session-source-watcher). The watcher
-tells a session what happened outside; the completion record shows what the session is trying to
-achieve and how far it is. Criteria can refer to the session's watches, but each project works
-without the other.
+tells a session what happened outside. The session decides whether the update affects a
+criterion and records the relevant evidence. Neither project calls or requires the other.
 
 **Status:** design only. See the [vision and goals](docs/vision.md) and the
 [architecture](docs/architecture.md).

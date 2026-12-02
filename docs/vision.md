@@ -27,32 +27,35 @@ systems. Their intent lives only in the conversation:
 ## Goals
 
 1. **A shared definition of done.** Completion criteria come from the sources that ask for the
-   work: the thread or issue the work started from, and the sources it leads to. The agent and
-   the user agree on them early and keep them current as the work changes.
+   work: the thread or issue the work started from, and the sources it leads to. The agent
+   formulates and maintains them; the user can correct them without approving each change.
+   Related criteria can show their own completion status, even while the session remains open.
 2. **Always clear who acts next.** Every unresolved criterion names who has to act, so each session
-   can answer "needs me, needs the agent, waiting on others, or done" without reading its
-   history.
+   can show "needs me," "needs the agent," "waiting on others," or the specific terminal
+   outcome without reading its history.
 3. **Agents stay oriented.** The completion record is part of the agent's view whenever it
-   decides what to do next or whether it is finished. An agent does not report work as complete
-   while criteria are unresolved.
+   decides what to do next or whether it is finished. The panel and API only show
+   **Completed** when the criteria support it. With bounded autonomous continuation enabled,
+   the adapter keeps the session working while it can make progress and pauses when outside
+   input is needed. It does not enforce the wording of chat replies.
 4. **Little effort for the user.** The agent proposes and maintains the completion record; the user
    only corrects it. Keeping it current costs few tool calls and tokens.
 5. **Overview across sessions.** Dashboards read structured completion records, never conversations.
 6. **Trustworthy.** Verdicts point to the evidence they are based on, every change is recorded
    with its author, and the user's decisions take precedence over the agent's.
-7. **Works on its own, composes with others.** Session Completion State needs no other component.
-   Together with the [session source watcher](https://github.com/cschneider/session-source-watcher),
-   it relates outside changes to the criteria they affect.
+7. **Independent of the watcher.** The session can use updates from the
+   [session source watcher](https://github.com/cschneider/session-source-watcher) or evidence
+   from any other source it can access. Neither project depends on the other.
 
 ## Non-goals
 
 - **Planning or executing the work.** The completion record says what must be true, not how to get
   there: no task lists or step sequences.
-- **Collecting outside information.** That is the watcher's job.
+- **Collecting outside information.** The session obtains evidence through its own tools.
 - **A system of record.** Issue trackers and pull requests stay authoritative for their own
   state. The completion record is the session's working view of its intent and progress.
-- **Workflow automation.** It never acts on its own, beyond recording verdicts of rule and timer
-  checks.
+- **Workflow automation.** It never executes work. A timer may make a criterion actionable
+  but cannot mark it met.
 
 ## Principles
 
