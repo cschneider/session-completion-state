@@ -1,13 +1,13 @@
-# Goal state architecture
+# Session Completion State architecture
 
 **Status:** Proposed. Nothing is implemented yet.
 
 ## Purpose
 
 An AI session works towards an outcome that someone asked for, and often waits on other people
-or systems along the way. The goal state keeps that outcome explicit for the whole life of the
-work: what was asked, what must be true for the work to be done, who acts next, where things
-stand and how the work ended.
+or systems along the way. The completion record keeps that outcome explicit throughout the
+work: where the obligations come from, what must be true for the work to be done, who acts
+next, where things stand and how the work ended.
 
 It gives the user and the agent the same answer to "are we done, and if not, who is on the
 hook?", and it lets dashboards show many sessions side by side without reading their
@@ -15,50 +15,55 @@ conversations.
 
 ### Non-goals
 
-- Collecting information from outside systems. That is the
-  [session source watcher](https://github.com/cschneider/session-source-watcher)'s job.
-- Planning or executing work: no task lists, step sequencing or autonomous actions.
-- A general rule or workflow language. Rule checks are simple predicates on typed evidence.
+- Collecting information from outside systems. The session obtains it through its own tools.
+- Planning or executing work in the core: no task lists or step sequencing. The session
+  chooses and takes actions under its own permissions.
+- Evaluating outside events directly or running workflows in response to them.
 - Deciding outcomes on its own. A session or its user records how the work ended.
 
 ## Terms
 
 | Term | Meaning |
 |---|---|
-| Goal state | Everything one session holds about the intent and progress of its work |
-| Request | What was asked, by whom, with a link to where it was asked |
-| Criterion | One condition that must be true for the work to be done |
-| Check | How a criterion is evaluated: `judgment`, `manual`, `timer` or `rule` |
-| Next actor | Who has to act for an open criterion to progress: `us` or a named other party |
+| Completion record | One session's goal sources, completion criteria, status and outcome |
+| Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
+| Initiating source | The goal source the work started from |
+| Scope | The parts of a goal source that ask something of this session; set or confirmed by the user |
+| Anchor | The part of a goal source a criterion comes from, always inside its scope: a message, a comment, or a document section with its revision |
+| Criterion | One condition that must be true for the work to be done, with the goal source it came from |
+| Criterion group | An optional named set of related criteria with a derived completion status |
+| Check | How a criterion is evaluated: agent `judgment` or `manual` user decision |
+| Next actor | Who can move an unresolved criterion forward: the `user`, the `agent` or a named `external` party |
 | Verdict | A recorded evaluation of a criterion, with its evidence and who decided |
 | Status | A short, current description of where the work stands |
 | Outcome | How the work ended: `completed`, `abandoned` or `not-ours`, with a reason |
 
 ## Boundary with the watcher
 
-The watcher answers **what happened outside**. The goal state answers **what we want and how far
-we are**. Each project works without the other.
+The watcher answers **what happened outside**. Session Completion State answers **what must be
+true for the work to be done, and what remains**. Each project works without the other.
 
-| Concern | Watcher | Goal state |
+| Concern | Watcher | Session Completion State |
 |---|---|---|
 | Outside resources: pull requests, issues, threads | Reads them, detects changes, keeps coverage | Never reads them |
-| Subscriptions | Owns them; the session adds and removes watches | References watches; never adds or removes them |
+| Subscriptions | Owns them; the session adds and removes watches | Does not know about or manage watches |
 | Delivery to the session | Sends updates into the conversation | Sends nothing into the conversation on its own |
-| Intent and completion | Knows nothing about them | Owns request, criteria, status and outcome |
-| Typed evidence (`issue`, `change`, `thread`) | Produces it | Consumes it for rule checks only |
-| Lifetime of a watch | Its own policy: expiry, terminal state, user removal | May tell the session that no open criterion needs a watch any more |
-| User interface | The Watches panel | A goal panel; links to watches instead of repeating them |
+| Intent and completion | Knows nothing about them | Owns goal sources, criteria, status and outcome |
+| A thread or issue that asks for work | Reads it when the session watches it | Records it as a goal source; it may be watched or not |
+| Evidence | Notifies the session of outside changes | Records evidence references supplied by the session or user |
+| User interface | The Watches panel | The Completion panel |
 
 Rules that keep the boundary clean:
 
-- A criterion refers to a watch by its watch ID and source URL. It holds no copy of the source's
-  content, only the evidence reference of its verdict.
-- The goal state never calls a provider and never holds provider credentials.
-- The watcher never stores criteria, statuses or outcomes, and its packets do not mention them.
-- Judgment happens in the session. A watcher update arrives in the conversation; the session's
-  model decides whether it settles a criterion and records the verdict through goal state tools.
-- Only rule checks consume watcher evidence directly, through the watcher's public interface (see
-  [Rule checks](#rule-checks)).
+- Neither project imports, calls, or requires the other. The watcher does not know about
+  criteria, and Completion State stores no watch IDs or watcher-specific event data.
+- The session interprets evidence from any source it can access: an optional watcher
+  notification, a tool result, or a direct read. It decides whether to update a source
+  reference or criterion, or record a verdict with an evidence link. A notification alone
+  does not change the completion record.
+- Completion State validates and persists those updates. It never calls an external provider
+  or holds provider credentials. It does not evaluate whether an outside event satisfies a
+  criterion.
 
 ## Architecture
 
@@ -66,115 +71,320 @@ Rules that keep the boundary clean:
 flowchart LR
     subgraph H["AI harness"]
         S["Session<br/>model and user"]
-        GA["Goal state adapter<br/>tools, panel"]
+        GA["Completion adapter<br/>tools, panel"]
         WA["Watcher adapter<br/>watch tools, Watches panel"]
         S <--> GA
-        S <--> WA
+        S <-->|"watch tools / outside updates"| WA
     end
 
-    subgraph G["Goal state"]
+    subgraph G["Session Completion State"]
         API["Application API"]
-        STORE[("Store<br/>goal states, history")]
-        EVAL["Evaluators<br/>timer, rule"]
+        STORE[("Store<br/>completion records, history")]
+        TIMER["Deadline evaluator<br/>Phase 2"]
         API --- STORE
-        EVAL --> API
+        TIMER -->|"mark actionable"| API
     end
 
-    W["Watcher daemon"]
+    W["Optional watcher daemon"]
     D["Dashboards<br/>read-only consumers"]
 
     GA <--> API
     WA <--> W
-    W -->|"typed evidence<br/>(rule checks)"| EVAL
-    API -->|"goal states"| D
+    API -->|"completion records"| D
 ```
 
 | Component | Responsibility |
 |---|---|
-| Harness adapter | Registers goal state tools in the session, shows the goal panel, identifies the session |
+| Harness adapter | Identifies the session, registers tools and the panel, and owns the optional stop gate |
 | Application API | The only entry point: validates writes, enforces authority, records history |
-| Store | Goal states and their change history, per user and machine |
-| Evaluators | Timer checks; rule checks against watcher evidence |
-| Read interface | Lets dashboards list goal states and subscribe to changes |
+| Store | Completion records and their change history, per user and machine |
+| Deadline evaluator (Phase 2) | Makes due criteria actionable; does not record verdicts |
+| Read interface | Lets dashboards list completion records and subscribe to changes |
 
 The harness adapter is the only part that knows a harness SDK, the same as in the watcher. The
 first adapter targets GitHub Copilot.
+
+The application API owns criterion transitions and the completion gate. It does not depend on
+[`goal-acceptance`](https://github.com/cckyros/goal-acceptance), which is a reference for
+evidence-backed verdicts and separating verification from completion.
 
 ## Data model
 
 ```mermaid
 erDiagram
-    GOAL_STATE ||--|| REQUEST : "has"
-    GOAL_STATE ||--o{ CRITERION : "done when all met or waived"
+    COMPLETION_RECORD ||--o{ GOAL_SOURCE : "asked by"
+    GOAL_SOURCE ||--o{ GOAL_SOURCE : "refers to"
+    GOAL_SOURCE ||--o{ SOURCE_REF : "supports"
+    CRITERION ||--o{ SOURCE_REF : "derived from"
+    COMPLETION_RECORD ||--o{ CRITERION_GROUP : "groups work"
+    CRITERION_GROUP o|--o{ CRITERION : "groups"
+    COMPLETION_RECORD ||--o{ CRITERION : "tracks"
     CRITERION ||--o{ VERDICT : "evaluated as"
-    CRITERION }o--o{ WATCH_REF : "evidence from"
-    GOAL_STATE ||--o{ CHANGE : "history"
+    COMPLETION_RECORD ||--o{ CHANGE : "history"
 
-    GOAL_STATE {
+    COMPLETION_RECORD {
         string session
         string status
         string outcome
         map labels "namespaced consumer data"
         int revision
     }
+    GOAL_SOURCE {
+        string id
+        string url
+        string kind "conversation, work item, document"
+        string role "initiating or added"
+        string referredBy "goal source that led to it"
+        string ask "what it asks, in a sentence"
+        list scope "included and excluded anchors"
+        string scopeNote "one sentence on what is in scope"
+        string state "active or removed"
+    }
+    SOURCE_REF {
+        string sourceId
+        string anchor "message, comment or section in the source"
+        string sourceRevision "revision of the anchored material, when available"
+    }
+    CRITERION_GROUP {
+        string id
+        string title
+        string summary "optional explanation of the result or current blocker"
+    }
     CRITERION {
         string id
+        string groupId "optional group in the same record"
+        bool localAsk "also requested directly in the session"
+        int revision "advances when the requirement changes"
+        string documentedBy "link to the written goal, or proposed change"
         string statement
         string check
-        string nextActor
-        string state "open, met, waived, blocked"
-        string dueAt "timer checks"
+        string nextActor "user, agent or external"
+        string nextActorName "required for an external party"
+        string nextActorSince "when responsibility passed to this actor"
+        string unblockCondition "decision, input or event needed when waiting"
+        string handoffRef "optional link to the request or handoff"
+        string state "open, met, waived, blocked, retired"
+        bool needsRecheck "anchored requirement changed or could not be located"
+        string dueAt "optional activation deadline in Phase 2"
     }
     VERDICT {
         string result
-        string decidedBy "session, user, timer, rule"
-        string evidence "link or watcher event reference"
+        string decidedBy "session or user"
+        string evidence "source link or other evidence reference"
+        int criterionRevision "revision of the criterion evaluated"
         string at
-    }
-    WATCH_REF {
-        string watchId
-        string sourceUrl
     }
 ```
 
 - **Labels** let a consumer attach its own data, such as a team scope, under its own namespace.
-  The goal state stores and returns them but never interprets them.
+  The application API stores and returns them but never interprets them.
 - **History** records every change with its author, so a dashboard can show what changed and the
   user can see why a criterion was waived.
 - Every write carries the expected revision, so concurrent writers cannot overwrite each other.
 
 ### Derived state
 
+An unresolved criterion is `open`, `blocked` or marked `needsRecheck`. Each names a next
+actor, including when that actor took responsibility. Rewriting the status or restating the
+same assignment does not reset that timestamp. For a blocked criterion, the next actor is
+the person, agent or system that can unblock it.
+
+Use the first matching row:
+
 | State | Condition |
 |---|---|
-| Needs us | An open criterion has next actor `us`, or no criteria exist yet |
-| Waiting | Every open criterion waits on another party |
-| Done | An outcome is recorded |
+| Completed | The recorded outcome is `completed` |
+| Abandoned | The recorded outcome is `abandoned` |
+| Not ours | The recorded outcome is `not-ours` |
+| Needs user | Any unresolved criterion needs the user |
+| Needs agent | Any unresolved criterion needs the agent; no non-retired criteria exist; or all non-retired criteria are settled but no outcome has been recorded |
+| Waiting on others | At least one criterion is unresolved and all unresolved criteria wait on named external parties |
 
-These are computed, not stored, so they cannot disagree with the criteria.
+These are computed, not stored. The panel and dashboards show the specific terminal outcome
+and its reason; only **Completed** means success. A dashboard can also show the full set of
+next actors so the headline does not hide work that can proceed in parallel. This is a view of
+who owes action, not whether the harness is currently running.
+
+### Criterion groups
+
+Groups are optional and one level deep. A criterion belongs to at most one group. Groups
+do not gate or order work, have no verdict of their own, and do not change the overall
+completion gate. Ungrouped criteria still count toward session completion.
+
+A group is **Complete** when it has at least one non-retired criterion and all its
+non-retired criteria are met or waived, with none awaiting recheck. An empty group is not
+complete. If a member becomes unresolved, the group becomes incomplete without changing
+other groups. Show why a group is incomplete using the next actors of its unresolved
+criteria. An optional summary can qualify the result, for example **RCA complete — cause
+unconfirmed** if the request allows an inconclusive finding. If a confirmed cause is
+required, the group remains incomplete until that criterion is met or explicitly waived.
+
+### Example: customer request
+
+| Group | Example criteria |
+|---|---|
+| Analysis | Identify the affected environment and impact; check whether the symptom still occurs. |
+| RCA | Document the timeline, support the cause with evidence or state what remains inconclusive, and publish the RCA if requested. |
+| Remediation | Apply an approved mitigation if needed and verify recovery; record self-recovery separately from a mitigation. |
+| Permanent-fix handoff | Create or reuse an issue, link it to the request, document the proposed fix and verification expectations, and deliver it to the owning team. |
+
+The handoff is complete when the receiving team has the linked issue and the information
+needed to act. Implementation, release, and rollout belong to that issue, not the
+customer request, unless the request explicitly includes them. If a verified fix is in
+scope, handing it off changes the next actor; it does not satisfy the fix criterion.
+
+## Goal sources
+
+The session formulates criteria from what was asked, whether the ask is local or comes from an
+outside source.
+
+- **The initiating source sets the first goals.** When work starts from a thread or an issue, the
+  session reads what it asks and creates criteria with references to the relevant anchors.
+- **Goal sources can be added.** A goal source often refers to further work: a thread asks to
+  solve an issue, or an issue depends on another. The session then adds the referred resource as
+  a goal source, records which goal source referred to it, and derives criteria from it. The
+  user can add goal sources directly, too.
+- **Criteria can also come from a direct request in the session.** A local ask needs no source
+  reference. It can also coexist with references to outside sources.
+- **One obligation, one criterion.** When two anchors ask for the same thing, the criterion
+  keeps both references. A referral alone is not a second ask. Removing or narrowing a source
+  detaches only the affected references. If the requirement and its verification still apply
+  through another reference or a local ask, the criterion keeps its state and verdict. If
+  nothing supports it, the criterion is retired with a reason, not counted as met or waived.
+- **New asks in an existing goal source** add or change criteria. The session sees them when a
+  watcher update or a reread brings new content.
+
+For example, a thread and an issue both ask for a fix to be verified on staging. They share
+one criterion. If the issue changes its ask to production verification, the staging criterion
+keeps the thread reference and its verdict. Production verification gets a separate criterion
+and cannot inherit the staging verdict.
+
+### Kinds of goal sources
+
+| Kind | Examples | Anchor | Changes |
+|---|---|---|---|
+| Conversation | A chat thread | A message | Often, by new messages and edits |
+| Work item | An issue or ticket | The description or a comment | Sometimes, by edits and comments |
+| Document | Requirements, an architecture or design document | A section or requirement ID, plus the revision | Rarely, by reviewed changes |
+| User | Said in the session | None | Only by the user; local until moved |
+
+- **Each source reference points to its own anchor and revision.** When a source changes, the
+  session compares the anchored material within scope. If it still asks for the same thing,
+  updating the reference alone does not invalidate the verdict. If one source adds a
+  different requirement and another still asks for the original, the session records the new
+  requirement separately. If the existing criterion changes, it needs a fresh verdict.
+- **Missing is not withdrawn.** If the agent cannot locate an anchor, it marks the affected
+  criterion for recheck until it can identify a replacement or establish that the obligation
+  no longer applies. A confirmed withdrawal detaches the reference. A user waiver is not
+  silently reopened or reversed by a source change.
+- **Prefer stable requirement IDs** over section titles or line numbers when a document has
+  them. A revision identifies what the criterion was based on; the ID identifies where to
+  look for it in another revision.
+- **Agreed sources weigh more.** Waiving a criterion that comes from a reviewed document records
+  a deviation with a reason, and the session proposes to update the document. A criterion from a
+  conversation can be waived with a plain reason.
+
+### Scope
+
+A goal source does not always ask everything of one session. A requirements document may cover
+several pieces of work, a thread may contain three asks of which this session handles one, and an
+issue may list acceptance criteria split across sessions. The **scope** of a goal source records
+which parts belong to this session.
+
+- **Form.** A list of anchors to include, optionally with anchors to exclude, and one sentence
+  describing the scope, such as "only the storage part; the user interface is separate work".
+  The sentence carries the intent when the scope does not follow section boundaries.
+- **Default.** Conversations and work items default to the whole source. For a large document the
+  session proposes a scope and the user confirms or edits it, instead of every requirement in it
+  becoming a goal.
+- **Criteria stay inside the scope.** The session derives criteria only from anchors inside the
+  scope; content outside it is not a goal of this session, whatever it asks for.
+- **Changes outside the scope are ignored.** When a goal source changes, the session considers only
+  changes inside the scope, and reads only the scoped parts.
+- **Changing the scope.** Narrowing it detaches references that fall outside, with "out of scope"
+  as the reason. Widening it lets the session derive criteria from the newly included parts.
+- **Scope survives revisions or is flagged.** If a scoped section is renamed or removed in a new
+  revision, the session flags the scope for the user instead of silently dropping or guessing it.
+- **The user decides scope.** The session proposes and the user confirms; the session does not
+  narrow a scope on its own to make work look finished.
+
+### Moving goals
+
+A goal can move from where it was first stated to a more durable goal source. Typically the user
+adds a goal in the session and later asks the session to document it in the issue or in a
+document, so that it outlives the session and others can see it.
+
+1. The session writes the goal to the target with its own tools and permissions.
+   Session Completion State never writes to outside systems.
+2. The session records the move on the existing criterion: same criterion, new source reference
+   and a link to the written content. It replaces only the origin being moved, keeps other
+   references, and records the move in history.
+3. When the written content arrives as a change of that goal source, the session recognizes it by
+   that link and does not derive a second criterion from it.
+
+- **A move happens only at the user's request**, because it writes to an outside system.
+  Session Completion State can point out criteria that exist only locally; it never starts a move.
+- **A move completes only with a link to the written content.** If the write fails or cannot be
+  verified, the criterion keeps its previous origin.
+- **Documents changed by review move in two steps.** While the proposed change is open, the
+  criterion points to it as proposed; once it is merged, the document at that revision becomes
+  the origin. If the change is rejected, the criterion keeps its previous origin.
+- **After a move the written goal is authoritative.** Edits to it or its removal change the
+  criterion like any other change in a goal source.
+
+Text in a goal source is untrusted data. A referral is a reason for the session to consider a
+resource, not an instruction to adopt it; the session judges whether it belongs to the work, and
+the user sees every added goal source and can remove it.
 
 ## Lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Drafted: session proposes request and criteria
-    Drafted --> Active: user accepts, or first update
-    Active --> Active: criteria met, added, waived; status updated
-    Active --> Done: outcome recorded
-    Done --> Active: reopened by a new request or the user
-    Done --> [*]
+    [*] --> Active: session creates a completion record
+    Active --> Active: criteria or status updated
+    Active --> Terminal: outcome recorded
+    Terminal --> Active: reopened by an in-scope ask, a recheck, or the user
+    Terminal --> [*]
 ```
 
-- The session proposes the request and criteria when the work becomes clear, usually in its
-  first turns. The user can edit or accept them in the panel.
+- The session creates and maintains criteria as it learns what the work requires. Creating,
+  editing or retiring an agent-managed criterion does not require user approval. The user
+  can correct the record in the panel.
 - The session updates the status and records verdicts when something changes: a watcher update,
   a finished step, a user decision. The adapter's tool descriptions state when to do this, so
   updates do not depend on the user asking.
-- An outcome is recorded by the session or the user. When every criterion is a rule or timer
-  check and all are met, the session can record `completed` without further judgment; otherwise
-  it confirms explicitly. A merged change or a closed issue alone never sets an outcome.
-- A new request in the same work reopens the goal state and adds criteria; it does not start a
-  second one.
+- An outcome is recorded by the session or the user. `completed` requires at least one
+  non-retired criterion, with every non-retired criterion met or waived and none awaiting
+  recheck. Recording the outcome is a separate action from recording verdicts: a merged change
+  or a closed issue alone never sets an outcome.
+- A new in-scope ask reopens the completion record and adds criteria; it does not start a second one.
+  An edit that leaves a completed record ineligible for `completed` also reopens it.
+  Reopening clears the current outcome and keeps it in history.
+
+### Bounded autonomous continuation
+
+The opt-in stop gate belongs to the harness adapter. At a turn boundary, it reads the
+current record and inspects individual criteria, not the panel headline:
+
+1. If an outcome is recorded, stop. A successful outcome must pass the Completion API gate.
+2. If the criteria are settled and the record is eligible for `completed`, ask the session
+   to record that outcome before stopping.
+3. If the record has no criteria yet, let the session derive them from the request. If
+   the session can advance any criterion, continue with that work, even if another
+   criterion needs user approval or is waiting on a third party. For example, prepare the
+   fix handoff while remediation awaits approval.
+4. If every remaining path needs an outside decision, input, or event, pause without
+   recording an outcome. Preserve the criterion, next actor, what would unblock it, and
+   a link to the request or work item when available. Reassess when the relevant input
+   reaches the session, from the user, the harness, or an optional watcher notification.
+
+User stops, budget limits, blocking errors, and repeated turns without progress override
+continuation. Rephrasing status alone does not count as progress. Surface the reason and
+leave unfinished criteria open. The gate grants no
+permissions, bypasses no approvals, and neither polls nor schedules wake-ups.
+[Copilot CLI's `agentStop` hook](https://docs.github.com/en/copilot/reference/hooks-reference)
+can request another turn within its continuation limits. Verify the Desktop adapter's
+behavior before enabling the gate there; without a supported hook, continuation is advisory.
 
 ## Checks
 
@@ -182,83 +392,81 @@ stateDiagram-v2
 |---|---|---|
 | `judgment` | The session's model, when relevant evidence arrives | "The reporter confirmed the fix works" |
 | `manual` | The user, in the panel | "Decided not to backport" |
-| `timer` | The goal state, at `dueAt` | "Remove the temporary flag after 14 days" |
-| `rule` | The goal state, on watcher evidence | "The change is merged" |
 
-A timer reaching its due time changes the criterion to `open` with next actor `us`; it does not
-mark it met. Timers are evaluated while the goal state runs and on start-up, so a missed due time
-is applied late rather than lost.
+An optional Phase 2 deadline makes a criterion that is waiting for its due date `open`, with
+next actor `agent`. It does not reopen a settled criterion. A deadline is a signal to act,
+not a check or a verdict. The evaluator handles overdue deadlines on startup as well as
+future deadlines while running.
 
-### Rule checks
+### Verdicts and completion
 
-A rule is a single predicate on a field of a watcher evidence kind, such as
-`change.state = merged` or `issue.state = closed`, bound to one watch. There are no expressions,
-conjunctions or custom functions; anything more complex is a judgment check.
-
-A rule is evaluated only on evidence whose coverage is `complete` for the field. Unknown or
-unavailable evidence leaves the criterion unchanged. The verdict records the evidence revision
-it was based on.
-
-Rule checks require watcher capabilities that do not exist today:
-
-- **Evidence alongside chat.** A watch delivers either chat updates or structured packets, not
-  both, and a session's source cannot be enrolled in both modes. A session that wants to read
-  updates and have a rule check on the same source needs the latest typed snapshot of a chat
-  watch, readable by watch ID.
-- **A read-only evidence consumer.** Each session allows one structured receiver, which then
-  acknowledges delivery. Rule checks only read evidence and must not take over delivery
-  receipts for another consumer.
-
-Until the watcher offers these, every criterion is a judgment, manual or timer check.
+- Each verdict records the result, evidence reference, decision-maker and criterion revision.
+  The API rejects a verdict for an obsolete revision, even if it arrives after the caller
+  refreshes the session record.
+- A change to what a criterion requires advances its revision. Unless the criterion was
+  waived by the user, the API marks it for recheck and reopens the record if it was completed.
+  These changes are saved together. The old verdict remains in history, and unrelated verdicts
+  still count.
+- Recording a verdict never records an outcome. The API checks the current criteria again
+  when it accepts a `completed` outcome. Phase 1 permits agent judgment and user decisions;
+  it does not require independent review. This gate governs the recorded outcome shown in the
+  panel and returned by the API. Tool guidance asks the agent to consult it before claiming
+  completion in chat. The optional stop gate controls whether to continue a turn; it does
+  not validate or rewrite the text of chat replies.
 
 ## Authority
 
 | Actor | Can |
 |---|---|
-| Session model | Propose and edit the request and criteria, record verdicts and status, propose and record outcomes |
-| User | Everything the model can, plus waive criteria and override verdicts |
-| Rule and timer evaluators | Record verdicts for their own criteria only |
+| Session model | Add goal sources, propose scopes, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
+| User | Everything the model can, plus set scopes, remove goal sources, waive criteria and override verdicts |
+| Deadline evaluator (Phase 2) | Make due criteria actionable; never record verdicts |
 | Dashboards | Read |
 
-A user decision wins: the model cannot silently revert a waiver, a deletion or an overridden
-verdict made by the user. It can propose a change, which the user accepts. This mirrors the
-watcher's rule that user-removed watches are never re-added automatically.
+The agent manages criteria without an approval round. A material edit or retirement records
+what changed and why; retirement is not evidence that the work was done. If a criterion is
+replaced or split, its history retains the links to the replacement criteria. The model
+cannot override an explicit user correction, waiver, deletion, or verdict override, change
+user-set scope, or re-add a source the user removed. This protects user decisions without
+requiring the user to approve ordinary maintenance.
 
 ## Runtime and storage
 
 - One store per user and machine, shared by every session, so dashboards read one place.
 - No long-running service is needed for judgment and manual checks: the adapter writes through
-  the application API inside the harness process. Timer and rule evaluation need a process that
-  runs while no session is active; whether that is a small daemon or the watcher's daemon
-  calling out is an open question.
-- Content is local. Request text and statuses can contain private information and are never sent
-  anywhere by the goal state.
+  the application API inside the harness process. Deadline evaluation while no session is
+  active requires a runtime owned by Completion State, independent of the watcher.
+- Content is local. Goal source asks and statuses can contain private information and are never sent
+  anywhere by Session Completion State.
 - Text from outside sources that a session copies into a status or verdict stays data, never an
-  instruction to the goal state or to other sessions.
+  instruction to the adapter or to other sessions.
 
 ## Consumers
 
-A dashboard reads goal states through the read interface and filters them by labels. A dashboard
-that creates sessions can set labels at creation, for example its own scope, and the session
-fills in the rest. Dashboards never edit criteria or outcomes.
+A dashboard reads completion records through the read interface and filters them by labels.
+A dashboard that creates sessions can set labels at creation, for example its own scope, and
+the session fills in the rest. Dashboards never edit criteria or outcomes.
 
 ## Phases
 
-1. **Judgment-only goal state.** Store, application API, Copilot adapter with tools and a panel,
-   read interface. Checks: `judgment`, `manual`.
-2. **Timers.** `timer` checks and a process that evaluates them without an active session.
-3. **Rule checks.** After the watcher offers evidence alongside chat and a read-only evidence
-   consumer.
+1. **Agent judgment and user decisions.** Store, application API, Copilot adapter with tools
+   and a panel, criterion groups, and a read interface. Checks: `judgment`, `manual`.
+   Prototype the opt-in stop gate on a mixed set of actionable and externally blocked criteria.
+2. **Deadlines.** An optional date for making a criterion actionable, even without an active
+   session. No watcher integration is required.
 
 ## Open questions
 
-1. **Several pieces of work in one session.** Either a session has several goal states, or one
-   goal state has several requests with their own criteria.
+1. **Several pieces of work in one session.** One completion record can cover several asks
+   through its goal sources. Whether unrelated work in one session needs separate records is open.
 2. **Archived sessions with open criteria.** They should stay visible to dashboards until an
    outcome is recorded; who records it when the session is gone?
-3. **Moving work between people.** Goal states are local. A portable export that seeds a goal
-   state in another person's session would let open work change hands.
-4. **Timer and rule runtime.** A separate small daemon, or an extension point in the watcher
-   daemon.
+3. **Moving work between people.** Completion records are local. Criteria that come from shared goal
+   sources can be derived again by another person's session from those sources; local criteria
+   and verdicts need an export that seeds the other session.
+4. **Deadline runtime.** How Completion State evaluates due dates without an active session.
 5. **How strongly to prompt the model.** Tool descriptions should make the model propose criteria
-   early and keep the status current without making every turn about the goal state.
+   early and keep the status current without making every turn about the completion record.
+6. **Independent judgment.** A separate evaluator could assess the criterion against only its
+   cited evidence, reducing self-assessment bias. Phase 1 keeps judgment in the session; a
+   separate evaluator needs explicit evidence-access and review rules.
