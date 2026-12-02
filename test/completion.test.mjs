@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { adapter } from "../.github/extensions/completion/adapter.mjs";
+import { servePanel } from "../.github/extensions/completion/server.mjs";
+import { openStore } from "../.github/extensions/completion/store.mjs";
+import { initial, summarize, transition } from "../.github/extensions/completion/core.mjs";
+import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
+
+const now = "2026-01-01T00:00:00Z";
+const apply = (r, input, actor = "agent") => transition(r, { reason: "Synthetic evidence", ...input }, actor, now);
+const criterion = (id, rest = {}) => ({ op: "criterion", id, statement: `Verify ${id}`, check: "judgment", ...rest });
+const verdict = (id, rest = {}) => ({ op: "verdict", id, criterionRevision: 1, result: "met", evidence: "Probe passed", ...rest });
+const start = { count: 0, seen: [] };
+
+test("customer request can advance the fix handoff while remediation waits", () => {
+  let r = initial();
+  for (const id of ["analysis", "rca", "remediation", "fix"]) r = apply(r, { op: "group", id, title: id });
+  for (const [id, kind] of [["thread", "conversation"], ["issue", "work-item"]]) {
+    r = apply(r, { op: "source", id, kind, url: `https://example.test/${id}`, ask: "Verify staging",
+      ...(id === "issue" ? { referredBy: "thread" } : {}) });
+  }
+  r = apply(r, criterion("staging", { group: "analysis", refs: [
+    { source: "thread", anchor: "message" }, { source: "issue", anchor: "description", revision: "r1" },
+  ] }));
+  r = apply(r, verdict("staging"));
+  for (const id of ["rca", "remediation", "fix"]) r = apply(r, criterion(id, { group: id }));
+  r = apply(r, verdict("rca"));
+  r = apply(r, { op: "automatic", enabled: true }, "user");
+  r = apply(r, { op: "wait", id: "remediation", next: { kind: "user", unblock: "Approve the proposed change." } });
+  assert.equal(summarize(r).headline, "needs-user");
+  assert.equal(summarize(r).groups.find(g => g.id === "rca").complete, true);
+  assert.equal(stopPolicy(r, start).kind, "block");
+  r = apply(r, verdict("fix", { evidence: "Linked issue delivered; implementation is out of scope" }));
+  assert.equal(stopPolicy(r, start).kind, "allow");
+  assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
+  r = apply(r, { op: "wait", id: "remediation", next: { kind: "agent" } });
+  r = apply(r, verdict("remediation"));
+  assert.match(stopPolicy(r, start).reason, /record the outcome/);
+  r = apply(r, { op: "outcome", kind: "completed" });
+  assert.equal(summarize(r).headline, "completed");
+  r = apply(r, { op: "withdraw", id: "staging", source: "issue", anchor: "description" });
+  r = apply(r, criterion("production", { group: "analysis", refs: [{ source: "issue", anchor: "description", revision: "r2" }] }));
+  assert.equal(r.criteria[0].verdict.result, "met");
+  assert.equal(r.criteria[0].refs.length, 1);
+  assert.equal(r.outcome, null);
+});
+
+test("rechecks reject old evidence and user decisions cannot be overridden by the agent", () => {
+  let r = apply(initial(), criterion("check"));
+  r = apply(r, verdict("check"));
+  r = apply(r, { op: "outcome", kind: "completed" });
+  r = apply(r, { op: "recheck", id: "check" });
+  assert.equal(r.outcome, null);
+  assert.throws(() => apply(r, verdict("check")), /obsolete/);
+  assert.throws(() => apply(r, verdict("check", { result: "waived", criterionRevision: 2 })), /user decision/);
+  r = apply(r, verdict("check", { result: "waived", criterionRevision: 2 }), "user");
+  assert.throws(() => apply(r, { op: "recheck", id: "check" }), /protected/);
+  assert.throws(() => apply(r, criterion("check", { statement: "Different obligation" })), /protected/);
+  r = apply(r, criterion("manual", { check: "manual" }));
+  assert.equal(r.criteria[1].next.kind, "user");
+  assert.throws(() => apply(r, verdict("manual")), /user decision/);
+  assert.throws(() => apply(r, { op: "automatic", enabled: true }), /Only the user/);
+});
+
+test("scope and confirmed withdrawals detach only affected references", () => {
+  let r = apply(initial(), { op: "source", id: "doc", url: "https://example.test/doc", kind: "document", ask: "Verify." });
+  r = apply(r, criterion("a", { refs: [{ source: "doc", anchor: "a" }] }));
+  r = apply(r, criterion("b", { local: true, refs: [{ source: "doc", anchor: "b" }] }));
+  r = apply(r, verdict("b"));
+  assert.throws(() => apply(r, { op: "retire", id: "a" }), /Withdraw/);
+  r = apply(r, { op: "scope", id: "doc", include: ["b"], exclude: [], note: "Only B" }, "user");
+  assert.equal(r.criteria[0].state, "retired");
+  assert.throws(() => apply(r, criterion("c", { refs: [{ source: "doc", anchor: "c" }] })), /outside/);
+  r = apply(r, { op: "remove-source", id: "doc" }, "user");
+  assert.equal(r.criteria[1].state, "met");
+  assert.equal(r.criteria[1].refs.length, 0);
+  assert.throws(() => apply(r, { op: "source", id: "new", url: "https://example.test/doc", kind: "document", ask: "Again" }), /removed/);
+});
+
+test("stop policy distinguishes external waits, status churn, and continuation limits", () => {
+  let r = apply(initial(), { op: "automatic", enabled: true }, "user");
+  assert.equal(stopPolicy(initial(), start).kind, "allow");
+  assert.equal(stopPolicy(r, start).kind, "block");
+  r = apply(r, criterion("decision", { next: { kind: "external", name: "Review team", unblock: "Review delivered." } }));
+  assert.equal(summarize(r).headline, "waiting-on-others");
+  assert.equal(stopPolicy(r, start).kind, "allow");
+  r = apply(r, { op: "wait", id: "decision", next: { kind: "agent" } });
+  const first = stopPolicy(r, start);
+  r = apply(r, { op: "status", status: "Still working." });
+  assert.equal(stopPolicy(r, { count: 1, seen: [first.fingerprint] }).kind, "stalled");
+  assert.equal(stopPolicy(r, { count: 4, seen: [] }).kind, "limit");
+  assert.equal(stopPolicy(apply(r, { op: "outcome", kind: "abandoned" }), start).kind, "allow");
+});
+
+test("retirement, user correction, invalid input and recorded outcomes stay distinct", () => {
+  let r = apply(initial(), { op: "group", id: "rca", title: "RCA" });
+  assert.equal(summarize(r).groups[0].complete, false);
+  r = apply(r, { op: "group", id: "rca", title: "RCA", summary: "Cause unconfirmed" });
+  assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
+  r = apply(r, criterion("check", { group: "rca" }));
+  r = apply(r, criterion("check", { statement: "Check staging", next: { kind: "agent" } }), "user");
+  assert.equal(r.criteria[0].group, "rca");
+  assert.equal(r.criteria[0].next.since, now);
+  r = apply(r, verdict("check", { criterionRevision: 2 }));
+  r = apply(r, { op: "retire", id: "check" }, "user");
+  assert.equal(summarize(r).groups[0].complete, false);
+  assert.equal(summarize(r).ready, false);
+  r = apply(r, { op: "outcome", kind: "not-ours" }, "user");
+  assert.equal(summarize(r).headline, "not-ours");
+  assert.throws(() => apply(r, { op: "reopen" }), /No outcome/);
+  assert.equal(apply(r, { op: "reopen" }, "user").outcome, null);
+  assert.throws(() => apply(r, { op: "nonsense" }), /Unknown operation/);
+  assert.throws(() => apply(r, { op: "source", id: "bad", kind: "work-item", url: "javascript:alert(1)" }), /Links must/);
+  assert.throws(() => apply(r, { op: "source", id: "bad", kind: "work-item", url: "//not-a-url" }), /Links must/);
+});
+
+test("goal moves and replacements keep the criterion provenance", () => {
+  let r = apply(initial(), { op: "source", id: "doc", url: "https://example.test/doc", kind: "document", ask: "Verify" });
+  r = apply(r, criterion("check"));
+  const target = { source: "doc", anchor: "CI", revision: "r1" };
+  r = apply(r, { op: "move", id: "check", target, proposed: true, url: "https://example.test/pr" });
+  assert.equal(r.criteria[0].refs.length, 0);
+  r = apply(r, { op: "move", id: "check", target, url: "https://example.test/doc#ci" });
+  assert.equal(r.criteria[0].local, false);
+  assert.deepEqual(r.criteria[0].refs, [target]);
+  assert.equal(r.criteria[0].proposedMove, undefined);
+  r = apply(r, criterion("replacement", { refs: [target] }));
+  assert.throws(() => apply(r, { op: "retire", id: "check", replacements: ["check"] }), /Invalid replacement/);
+  r = apply(r, { op: "retire", id: "check", replacements: ["replacement"] });
+  assert.deepEqual(r.criteria[0].replacements, ["replacement"]);
+  r = apply(r, { op: "label", namespace: "dashboard", id: "queue", value: "support" }, "user");
+  assert.equal(r.labels[0].value, "support");
+  r = apply(r, { op: "label", namespace: "dashboard", id: "queue", value: null }, "user");
+  assert.deepEqual(r.labels, []);
+});
+
+test("sqlite commits history atomically, rejects stale writers, and reopens per session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "completion-"));
+  const path = join(dir, "test.sqlite");
+  const one = openStore(path);
+  const two = openStore(path);
+  const raw = new DatabaseSync(path);
+  try {
+    const observed = [];
+    one.subscribe((session, revision) => observed.push([session, revision, two.read(session)?.revision]));
+    one.apply("a", 0, { ...criterion("verify"), reason: "Track request" }, "agent", now);
+    assert.throws(() => two.apply("a", 0, { op: "status", status: "Lost race", reason: "No" }, "agent"), /Reload/);
+    raw.exec("CREATE TRIGGER reject_update BEFORE INSERT ON history WHEN NEW.revision=2 BEGIN SELECT RAISE(ABORT,'test failure'); END");
+    assert.throws(() => one.apply("a", 1, { ...verdict("verify"), reason: "Verified" }, "agent"), /test failure/);
+    assert.deepEqual(observed, [["a", 1, 1]]);
+    assert.equal(two.history("a").length, 1);
+    const [change] = two.changes();
+    assert.deepEqual([change.session, change.revision], ["a", 1]);
+    assert.deepEqual(two.changes(change.cursor), []);
+    assert.equal(two.read("a").criteria[0].state, "open");
+    assert.equal(two.read("b"), null);
+  } finally {
+    raw.close();
+    two.close();
+    one.close();
+  }
+  const reopened = openStore(path);
+  try {
+    assert.deepEqual(reopened.list().map(row => row.session), ["a"]);
+    assert.equal(reopened.read("a").revision, 1);
+  } finally {
+    reopened.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("adapter and loopback panel enforce session identity and user-only actions", async () => {
+  const store = openStore(":memory:");
+  const binding = adapter(store, () => "current", () => {});
+  const panel = await servePanel(binding, "current");
+  try {
+    const url = new URL(panel.url);
+    const headers = { "X-Completion-Key": url.hash.slice(1) };
+    const state = `${url.origin}/state`;
+    assert.equal((await fetch(state)).status, 403);
+    assert.equal((await fetch(url.origin)).status, 200);
+    assert.equal((await fetch(`${url.origin}/panel.js`)).status, 200);
+    const [read, update] = binding.tools;
+    assert.throws(() => read.handler({}, { sessionId: "other" }), /does not belong/);
+    const command = { op: "automatic", expectedRevision: 0, enabled: true, reason: "User opt-in" };
+    assert.throws(() => update.handler(command, { sessionId: "current" }), /not available/);
+    const post = (body, origin = url.origin) => fetch(state, { method: "POST",
+      headers: { ...headers, "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(body) });
+    assert.equal((await post(command, "https://example.test")).status, 403);
+    assert.equal((await post(command)).status, 200);
+    assert.equal((await post(command)).status, 409);
+    const result = await (await fetch(state, { headers })).json();
+    assert.equal(result.record.automatic, true);
+    assert.equal(binding.hooks.onAgentStop({ sessionId: "current" }).decision, "block");
+    assert.equal(binding.hooks.onAgentStop({ sessionId: "current", stopHookActive: true }), undefined);
+  } finally {
+    panel.close();
+    store.close();
+  }
+});

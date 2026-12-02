@@ -1,7 +1,8 @@
 # Agent guidance
 
 Read [docs/vision.md](docs/vision.md) and [docs/architecture.md](docs/architecture.md) first.
-They are the design; nothing is implemented yet.
+They define the design and scope. The Phase 1 implementation lives in
+`.github/extensions/completion/`.
 
 - Keep the boundary with the
   [session source watcher](https://github.com/cschneider/session-source-watcher): this project

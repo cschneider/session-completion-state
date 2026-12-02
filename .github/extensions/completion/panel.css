@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  --surface: var(--background-color-default, light-dark(#fff, #161b22));
+  --background: var(--background-color-default, light-dark(#f6f8fa, #0d1117));
+  --text: var(--text-color-default, light-dark(#1f2328, #e6edf3));
+  --muted: var(--text-color-muted, light-dark(#59636e, #a3afbf));
+  --border: var(--border-color-default, light-dark(#d0d7de, #30363d));
+  --focus: var(--color-focus-outline, light-dark(#0550ae, #91bfff));
+}
+:root[data-color-mode="light"] { color-scheme: light; }
+:root[data-color-mode="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui), sans-serif; }
+main { margin: auto; max-width: 760px; padding: 18px clamp(12px, 4vw, 32px); }
+header, .row, summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+h1 { font-size: 24px; margin: 0 0 8px; }
+h2 { font-size: 16px; }
+h2, p { margin: 0 0 6px; overflow-wrap: anywhere; }
+small, label { color: var(--muted); }
+#overview, details, dialog { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+#overview { margin: 10px 0 14px; padding: 14px; }
+details { margin: 8px 0; }
+summary { cursor: pointer; justify-content: flex-start; padding: 10px; font-weight: 600; }
+summary::before { content: "+"; color: var(--muted); }
+details[open] > summary::before { content: "−"; }
+summary .badge { margin-left: auto; }
+.badge { border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+.done { color: light-dark(#116329, #77da8b); }
+.wait { color: light-dark(#784900, #f2c46e); }
+details > div, article { padding: 9px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+article small { display: block; }
+a { color: var(--focus); }
+button, textarea { font: inherit; }
+button { cursor: pointer; border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; background: var(--surface); color: var(--text); }
+textarea { display: block; width: 100%; margin: 3px 0 10px; }
+dialog { width: min(94%, 450px); color: var(--text); }
+[role="alert"] { color: light-dark(#a40e26, #ff969d); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

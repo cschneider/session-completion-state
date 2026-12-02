@@ -1,6 +1,6 @@
 # Session Completion State architecture
 
-**Status:** Proposed. Nothing is implemented yet.
+**Status:** Phase 1 implementation; deadlines are out of scope.
 
 ## Purpose
 
