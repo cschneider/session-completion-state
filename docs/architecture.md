@@ -27,6 +27,7 @@ conversations.
 |---|---|
 | Completion record | One session's goal sources, completion criteria, status and outcome |
 | Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
+| Source identity | A provider-stable identity of a goal source, such as an issue's immutable ID, supplied by the session |
 | Initiating source | The goal source the work started from |
 | Scope | The parts of a goal source that ask something of this session; set or confirmed by the user |
 | Anchor | The part of a goal source a criterion comes from, always inside its scope: a message, a comment, or a document section with its revision |
@@ -37,6 +38,8 @@ conversations.
 | Verdict | A recorded evaluation of a criterion, with its evidence and who decided |
 | Status | A short, current description of where the work stands |
 | Outcome | How the work ended: `completed`, `abandoned` or `not-ours`, with a reason |
+| Consumer | A tool that creates sessions for its work items and reads their completion records, such as a dashboard |
+| Guidance | A reference, set by a consumer, to locally installed instructions that apply to a record's work |
 
 ## Boundary with the watcher
 
@@ -80,16 +83,17 @@ flowchart LR
     subgraph G["Session Completion State"]
         API["Application API"]
         STORE[("Store<br/>completion records, history")]
-        TIMER["Deadline evaluator<br/>Phase 2"]
+        TIMER["Deadline evaluator<br/>Phase 3"]
         API --- STORE
-        TIMER -->|"mark actionable"| API
+        TIMER -->|"wake idle session"| GA
     end
 
     W["Optional watcher daemon"]
-    D["Dashboards<br/>read-only consumers"]
+    D["Consumers<br/>seed and read"]
 
     GA <--> API
     WA <--> W
+    D -->|"seed"| API
     API -->|"completion records"| D
 ```
 
@@ -98,8 +102,8 @@ flowchart LR
 | Harness adapter | Identifies the session, registers tools and the panel, and owns the optional stop gate |
 | Application API | The only entry point: validates writes, enforces authority, records history |
 | Store | Completion records and their change history, per user and machine |
-| Deadline evaluator (Phase 2) | Makes due criteria actionable; does not record verdicts |
-| Read interface | Lets dashboards list completion records and subscribe to changes |
+| Deadline evaluator (Phase 3) | Wakes idle sessions with due criteria; does not record verdicts |
+| Read interface | Lets consumers list completion records, look them up by goal source and subscribe to changes |
 
 The harness adapter is the only part that knows a harness SDK, the same as in the watcher. The
 first adapter targets GitHub Copilot.
@@ -127,11 +131,14 @@ erDiagram
         string status
         string outcome
         map labels "namespaced consumer data"
+        string guidance "consumer instructions reference"
+        string sessionState "active, idle or archived, reported by the adapter"
         int revision
     }
     GOAL_SOURCE {
         string id
         string url
+        string identity "optional provider-stable identity"
         string kind "conversation, work item, document"
         string role "initiating or added"
         string referredBy "goal source that led to it"
@@ -149,6 +156,7 @@ erDiagram
         string id
         string title
         string summary "optional explanation of the result or current blocker"
+        map labels "namespaced consumer data"
     }
     CRITERION {
         string id
@@ -165,7 +173,7 @@ erDiagram
         string handoffRef "optional link to the request or handoff"
         string state "open, met, waived, blocked, retired"
         bool needsRecheck "anchored requirement changed or could not be located"
-        string dueAt "optional activation deadline in Phase 2"
+        string dueAt "optional deadline; overdue is derived on read"
     }
     VERDICT {
         string result
@@ -176,8 +184,9 @@ erDiagram
     }
 ```
 
-- **Labels** let a consumer attach its own data, such as a team scope, under its own namespace.
-  The application API stores and returns them but never interprets them.
+- **Labels** let a consumer attach its own data, such as a team scope, to a record or a
+  criterion group under its own namespace. The application API stores and returns them but
+  never interprets them. See [Labels](#labels).
 - **History** records every change with its author, so a dashboard can show what changed and the
   user can see why a criterion was waived.
 - Every write carries the expected revision, so concurrent writers cannot overwrite each other.
@@ -219,6 +228,12 @@ criteria. An optional summary can qualify the result, for example **RCA complete
 unconfirmed** if the request allows an inconclusive finding. If a confirmed cause is
 required, the group remains incomplete until that criterion is met or explicitly waived.
 
+A group label can give a group meaning for a consumer, for example the group that holds a
+team's own commitment while other groups hold follow-ups it still owes. The consumer reads
+that group's derived status to show the commitment as fulfilled while the record stays open
+for the follow-ups. A group label never changes the group's completion rule or the record's
+completion gate.
+
 ### Example: customer request
 
 | Group | Example criteria |
@@ -253,6 +268,10 @@ outside source.
   nothing supports it, the criterion is retired with a reason, not counted as met or waived.
 - **New asks in an existing goal source** add or change criteria. The session sees them when a
   watcher update or a reread brings new content.
+- **Source identity.** When the session knows a provider-stable identity for a goal source,
+  it records it. URLs can change while the resource stays the same, for example when an
+  issue moves to another project or a chat permalink has several forms. Completion State
+  never resolves identities itself; it normalizes only the URL form it is given.
 
 For example, a thread and an issue both ask for a fix to be verified on staging. They share
 one criterion. If the issue changes its ask to production verification, the staging criterion
@@ -360,6 +379,13 @@ stateDiagram-v2
 - A new in-scope ask reopens the completion record and adds criteria; it does not start a second one.
   An edit that leaves a completed record ineligible for `completed` also reopens it.
   Reopening clears the current outcome and keeps it in history.
+- A terminal record stays readable and reopenable for as long as its session exists. A
+  session that should notice renewed asks after its outcome keeps its means of learning
+  about them, such as watches, and stays unarchived; that decision belongs to the session
+  and its consumer, not to Completion State.
+- The adapter reports whether the session is active, idle or archived. A record whose session
+  is archived with unresolved criteria stays visible as orphaned. The user can record its
+  outcome in the Completion panel without the session.
 
 ### Bounded autonomous continuation
 
@@ -393,10 +419,12 @@ behavior before enabling the gate there; without a supported hook, continuation 
 | `judgment` | The session's model, when relevant evidence arrives | "The reporter confirmed the fix works" |
 | `manual` | The user, in the panel | "Decided not to backport" |
 
-An optional Phase 2 deadline makes a criterion that is waiting for its due date `open`, with
-next actor `agent`. It does not reopen a settled criterion. A deadline is a signal to act,
-not a check or a verdict. The evaluator handles overdue deadlines on startup as well as
-future deadlines while running.
+An optional deadline (`dueAt`) on a criterion is a signal to act, not a check or a verdict.
+Once it passes, an unresolved criterion reads as overdue and actionable with next actor
+`agent`; a settled criterion is not reopened. This is derived when the record is read, so
+the panel and consumers show due and overdue work without any runtime. Waking an idle
+session when a deadline passes needs the Phase 3 evaluator, which handles overdue deadlines
+on startup as well as future deadlines while running.
 
 ### Verdicts and completion
 
@@ -420,8 +448,9 @@ future deadlines while running.
 |---|---|
 | Session model | Add goal sources, propose scopes, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
 | User | Everything the model can, plus set scopes, remove goal sources, waive criteria and override verdicts |
-| Deadline evaluator (Phase 2) | Make due criteria actionable; never record verdicts |
-| Dashboards | Read |
+| Consumer that created the session | Seed the record, own its label namespace and set guidance; never write criteria, verdicts, status or outcomes |
+| Deadline evaluator (Phase 3) | Wake idle sessions with due criteria; never record verdicts |
+| Other consumers | Read |
 
 The agent manages criteria without an approval round. A material edit or retirement records
 what changed and why; retirement is not evidence that the work was done. If a criterion is
@@ -440,31 +469,70 @@ requiring the user to approve ordinary maintenance.
   anywhere by Session Completion State.
 - Text from outside sources that a session copies into a status or verdict stays data, never an
   instruction to the adapter or to other sessions.
+- A record can be exported as a read-only snapshot with its history, for example to hand work
+  over to another person. The export carries the same private content and is the user's to share.
 
 ## Consumers
 
-A dashboard reads completion records through the read interface and filters them by labels.
-A dashboard that creates sessions can set labels at creation, for example its own scope, and
-the session fills in the rest. Dashboards never edit criteria or outcomes.
+A consumer turns its work items into sessions and shows their state from completion records.
+It never edits criteria, verdicts, status or outcomes; the session maintains them.
+
+### Seeding
+
+When a consumer creates a session for an accepted work item, it seeds that session's record:
+the initiating source, labels in its namespace and an optional guidance reference. Seeding is
+keyed by session and is a create-or-merge: if the session already created its record, the
+seed adds the labels and guidance and sets the initiating source only when none is recorded.
+Seeding twice with the same content changes nothing.
+
+### Labels
+
+A namespace belongs to the consumer that first seeds it. The consumer declares which of its
+keys the session may update. A session updates them as the work changes, for example when
+responsibility for an item moves to another person, with the same revision checks and
+history as other writes. Other consumers and sessions cannot change another namespace.
+
+### Guidance
+
+Guidance is a reference to locally installed instructions, such as a skill, not free text from
+a work item. The adapter presents it with the record whenever it shows the record to the model,
+so the rules survive context compaction on later turns. Guidance grants no permissions and
+cannot override the user's decisions.
+
+### Read interface
+
+- **List** records by label selector, including terminal and orphaned ones.
+- **Look up** records by goal source: by source identity, falling back to the normalized URL.
+  Only active goal sources match. This lets a consumer recognize that a work item already
+  belongs to a session before offering to create another.
+- **View** per record: derived state, next actors with their timestamps, group statuses with
+  labels and summaries, overdue criteria, outcome and reason, session state and the time of
+  the latest change.
+- **Subscribe** to changes of the records a consumer reads.
+
+A consumer that learns something relevant to an existing session, such as a new source that
+refers to its work, sends it to that session through the harness. Completion State does not
+relay it; the session decides whether to add the source.
 
 ## Phases
 
 1. **Agent judgment and user decisions.** Store, application API, Copilot adapter with tools
    and a panel, criterion groups, and a read interface. Checks: `judgment`, `manual`.
    Prototype the opt-in stop gate on a mixed set of actionable and externally blocked criteria.
-2. **Deadlines.** An optional date for making a criterion actionable, even without an active
+2. **Consumers.** Seeding, label namespaces with session-updatable keys, group labels, guidance,
+   source identity and goal-source lookup, the full read interface with change subscriptions,
+   session state, export, and deadlines derived on read.
+3. **Deadline wake-up.** Waking an idle session when a deadline passes, even without an active
    session. No watcher integration is required.
 
 ## Open questions
 
-1. **Several pieces of work in one session.** One completion record can cover several asks
-   through its goal sources. Whether unrelated work in one session needs separate records is open.
-2. **Archived sessions with open criteria.** They should stay visible to dashboards until an
-   outcome is recorded; who records it when the session is gone?
-3. **Moving work between people.** Completion records are local. Criteria that come from shared goal
-   sources can be derived again by another person's session from those sources; local criteria
-   and verdicts need an export that seeds the other session.
-4. **Deadline runtime.** How Completion State evaluates due dates without an active session.
+1. **Several pieces of work in one session.** One completion record covers several related asks
+   through its goal sources; a consumer adds related work to the existing session. Whether
+   unrelated work in one session needs separate records is open.
+2. **Moving work between people.** Export gives the next person a read-only view. Importing
+   an export to seed their own session, so local criteria and verdicts carry over, is open.
+3. **Deadline runtime.** How Completion State wakes sessions for due dates without an active session.
 5. **How strongly to prompt the model.** Tool descriptions should make the model propose criteria
    early and keep the status current without making every turn about the completion record.
 6. **Independent judgment.** A separate evaluator could assess the criterion against only its
