@@ -229,9 +229,10 @@ unconfirmed** if the request allows an inconclusive finding. If a confirmed caus
 required, the group remains incomplete until that criterion is met or explicitly waived.
 
 A group label can give a group meaning for a consumer, for example the group that holds a
-team's own commitment while other groups hold follow-ups it still owes. The consumer reads
-that group's derived status to show the commitment as fulfilled while the record stays open
-for the follow-ups. A group label never changes the group's completion rule or the record's
+team's own commitment while other groups hold completion criteria it still owes afterwards.
+The consumer reads that group's derived status to show the commitment as fulfilled while the
+record stays open for the remaining criteria. A group label never changes the group's
+completion rule or the record's
 completion gate.
 
 ### Example: customer request
