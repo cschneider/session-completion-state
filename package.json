@@ -1,0 +1,17 @@
+{
+  "name": "session-completion-state",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Keep an AI session's goal explicit: what was asked, what must be true to be done, who acts next, and how the work ended.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test --experimental-test-coverage --test-coverage-include=.github/extensions/completion/core.mjs --test-coverage-include=.github/extensions/completion/stop.mjs --test-coverage-branches=90",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.8.2",
+    "esbuild": "0.25.12"
+  }
+}

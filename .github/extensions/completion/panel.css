@@ -36,3 +36,4 @@ textarea { display: block; width: 100%; margin: 3px 0 10px; }
 dialog { width: min(94%, 450px); color: var(--text); }
 [role="alert"] { color: light-dark(#a40e26, #ff969d); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.labels { color: var(--muted); }

@@ -1,6 +1,6 @@
 # Session Completion State architecture
 
-**Status:** Phase 1 implementation; deadlines are out of scope.
+**Status:** Phases 1 and 2 implemented for GitHub Copilot and OpenCode/OpenChamber; Phase 3 (deadline wake-up) is not.
 
 ## Purpose
 
@@ -105,8 +105,16 @@ flowchart LR
 | Deadline evaluator (Phase 3) | Wakes idle sessions with due criteria; does not record verdicts |
 | Read interface | Lets consumers list completion records, look them up by goal source and subscribe to changes |
 
-The harness adapter is the only part that knows a harness SDK, the same as in the watcher. The
-first adapter targets GitHub Copilot.
+The harness adapter is the only part that knows a harness SDK, the same as in the watcher.
+Every adapter offers the same two tools, `completion_read` and `completion_update`, and the same
+panel.
+
+| Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
+| --- | --- | --- | --- | --- |
+| GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The plugin's per-turn context tells the model to follow guidance returned by `completion_read` | `active` on tool use, `archived` when archived or deleted, `active` when unarchived | Not available: OpenCode has no stop hook |
+
+Copilot does not report archiving to extensions, so its records do not become orphaned.
 
 The application API owns criterion transitions and the completion gate. It does not depend on
 [`goal-acceptance`](https://github.com/cckyros/goal-acceptance), which is a reference for
@@ -462,10 +470,17 @@ requiring the user to approve ordinary maintenance.
 
 ## Runtime and storage
 
-- One store per user and machine, shared by every session, so dashboards read one place.
-- No long-running service is needed for judgment and manual checks: the adapter writes through
-  the application API inside the harness process. Deadline evaluation while no session is
-  active requires a runtime owned by Completion State, independent of the watcher.
+- One SQLite store per user and machine, shared by every session and harness, so consumers read
+  one place. It lives in the user's application state directory, such as
+  `~/Library/Application Support/session-completion-state` on macOS; `COMPLETION_STATE_DIR`
+  overrides it. The default location adopts a database from the Copilot-only location once.
+- No long-running service is needed for judgment and manual checks: each adapter writes through
+  the application API inside its harness process, and consumers use the same API in their own
+  process or through the `completion` command line. Authority roles keep writes correct; they
+  are not a boundary between processes of the same OS user. Deadline wake-up while no session
+  is active requires a runtime owned by Completion State, independent of the watcher.
+- Change subscriptions read a cursor of committed record and session-state changes, which works
+  across processes.
 - Content is local. Goal source asks and statuses can contain private information and are never sent
   anywhere by Session Completion State.
 - Text from outside sources that a session copies into a status or verdict stays data, never an
@@ -522,7 +537,8 @@ relay it; the session decides whether to add the source.
    Prototype the opt-in stop gate on a mixed set of actionable and externally blocked criteria.
 2. **Consumers.** Seeding, label namespaces with session-updatable keys, group labels, guidance,
    source identity and goal-source lookup, the full read interface with change subscriptions,
-   session state, export, and deadlines derived on read.
+   session state, export, and deadlines derived on read. A shared store location and an OpenCode
+   and OpenChamber adapter with the same tools and panel.
 3. **Deadline wake-up.** Waking an idle session when a deadline passes, even without an active
    session. No watcher integration is required.
 

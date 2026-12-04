@@ -1,5 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { initial, requireThat, summarize, transition } from "./core.mjs";
+import { initial, normalizeUrl, requireThat, summarize, transition, view } from "./core.mjs";
+
+const SCHEMA = 2;
+const SESSION_STATES = ["active", "idle", "archived"];
 
 export function openStore(path) {
   const db = new DatabaseSync(path);
@@ -15,11 +18,20 @@ export function openStore(path) {
       throw error;
     }
   }
+  const read = session => JSON.parse(db.prepare("SELECT body FROM records WHERE session=?").get(session)?.body ?? "null");
+  // Only active goal sources are indexed, so lookup never returns removed sources.
+  function index(session, record) {
+    db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+    const insert = db.prepare("INSERT INTO goal_sources VALUES (?, ?, ?, ?)");
+    for (const source of record.sources.filter(s => !s.removed)) {
+      insert.run(session, source.id, normalizeUrl(source.url), source.identity ?? null);
+    }
+  }
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
     transaction(() => {
       const { user_version: version } = db.prepare("PRAGMA user_version").get();
-      requireThat(version <= 1, "The completion database requires a newer extension.", "schema");
+      requireThat(version <= SCHEMA, "The completion database requires a newer extension.", "schema");
       if (version === 0) db.exec(`
         CREATE TABLE records (session TEXT PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE history (
@@ -27,50 +39,139 @@ export function openStore(path) {
           actor TEXT NOT NULL, operation TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL,
           body TEXT NOT NULL, PRIMARY KEY (session, revision)
         );
-        PRAGMA user_version=1;
       `);
+      if (version < 2) {
+        db.exec(`
+          CREATE TABLE goal_sources (session TEXT NOT NULL, source TEXT NOT NULL, url TEXT NOT NULL, identity TEXT,
+            PRIMARY KEY (session, source));
+          CREATE INDEX goal_sources_url ON goal_sources(url);
+          CREATE INDEX goal_sources_identity ON goal_sources(identity);
+          CREATE TABLE sessions (session TEXT PRIMARY KEY, harness TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
+          CREATE TABLE changes (cursor INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, kind TEXT NOT NULL,
+            revision INTEGER, at TEXT NOT NULL);
+          INSERT INTO changes (cursor, session, kind, revision, at)
+            SELECT rowid, session, 'record', revision, at FROM history ORDER BY rowid;
+        `);
+        for (const row of db.prepare("SELECT session, body FROM records").all()) index(row.session, JSON.parse(row.body));
+      }
+      db.exec(`PRAGMA user_version=${SCHEMA}`);
     });
   } catch (error) {
     db.close();
     throw error;
   }
-  const read = session => JSON.parse(db.prepare("SELECT body FROM records WHERE session=?").get(session)?.body ?? "null");
+  const meta = session => db.prepare(`SELECT s.harness, s.state AS sessionState,
+      (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?`)
+    .get(session, session);
+  const viewOf = (session, record, now) => {
+    const { harness, sessionState, updatedAt } = meta(session);
+    return view(record, { session, harness: harness ?? null, sessionState: sessionState ?? null, updatedAt }, now);
+  };
+  function notify(session, revision) {
+    for (const listener of listeners) {
+      try {
+        listener(session, revision);
+      } catch (error) {
+        process.emitWarning(error instanceof Error ? error : String(error));
+      }
+    }
+  }
+  function commit(session, input, actor, now, check) {
+    requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+    const { record, changed } = transaction(() => {
+      const previous = read(session) ?? initial();
+      check(previous);
+      const record = transition(previous, input, actor, now);
+      if (record.revision === previous.revision) return { record, changed: false };
+      const body = JSON.stringify(record);
+      db.prepare("INSERT INTO records VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET body=excluded.body").run(session, body);
+      db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record.revision, actor, input.op, input.reason.trim(), now, body);
+      db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record.revision, now);
+      index(session, record);
+      return { record, changed: true };
+    });
+    if (changed) notify(session, record.revision);
+    return record;
+  }
+  const history = session => db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision")
+    .all(session).map(({ body, ...event }) => ({ ...event, record: JSON.parse(body) }));
   return {
     read,
-    list: () => db.prepare("SELECT session, body FROM records ORDER BY session").all().map(row => {
-      const record = JSON.parse(row.body);
-      return { session: row.session, revision: record.revision, status: record.status, labels: record.labels ?? [], ...summarize(record) };
-    }),
-    history: session => db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision")
-      .all(session).map(({ body, ...event }) => ({ ...event, record: JSON.parse(body) })),
+    history,
+    view: (session, now) => {
+      const record = read(session);
+      return record ? viewOf(session, record, now) : null;
+    },
+    /** Lists record views; `labels` matches `{ "namespace/key": value }`, where `"*"` matches any value. */
+    list({ labels = {} } = {}, now) {
+      const wanted = Object.entries(labels).map(([key, value]) => {
+        const [namespace, id] = key.split("/");
+        requireThat(namespace && id, "Label selectors use namespace/key.");
+        return { namespace, id, value };
+      });
+      return db.prepare("SELECT session, body FROM records ORDER BY session").all()
+        .map(row => ({ session: row.session, record: JSON.parse(row.body) }))
+        .filter(({ record }) => wanted.every(w => (record.labels ?? []).some(l =>
+          l.namespace === w.namespace && l.id === w.id && (w.value === "*" || l.value === w.value))))
+        .map(({ session, record }) => viewOf(session, record, now));
+    },
+    /** Finds records whose active goal sources match an identity, falling back to the normalized URL. */
+    lookup({ identity, url } = {}) {
+      requireThat(identity || url, "Look up by identity or URL.");
+      const byIdentity = identity ? db.prepare("SELECT session, source FROM goal_sources WHERE identity=? ORDER BY session").all(identity) : [];
+      if (byIdentity.length || !url) return byIdentity.map(row => ({ ...row }));
+      let normalized;
+      try {
+        normalized = normalizeUrl(url);
+      } catch {
+        requireThat(false, "Invalid URL.");
+      }
+      return db.prepare("SELECT session, source FROM goal_sources WHERE url=? ORDER BY session").all(normalized).map(row => ({ ...row }));
+    },
+    /** A read-only snapshot of one record and its history, for handing work to another person. */
+    export(session) {
+      const record = read(session);
+      requireThat(record, "No completion record for this session.", "missing");
+      const { harness, sessionState } = meta(session);
+      return { format: "session-completion-state/export", version: 1, exportedAt: new Date().toISOString(), session,
+        harness: harness ?? null, sessionState: sessionState ?? null, record,
+        history: history(session) };
+    },
     changes: (after = 0) => {
       requireThat(Number.isSafeInteger(after) && after >= 0, "Invalid change cursor.");
-      return db.prepare("SELECT rowid AS cursor, session, revision FROM history WHERE rowid > ? ORDER BY rowid LIMIT 100").all(after);
+      return db.prepare("SELECT cursor, session, kind, revision FROM changes WHERE cursor > ? ORDER BY cursor LIMIT 100").all(after)
+        .map(row => ({ ...row }));
+    },
+    /** Records what the harness reports about a session; it is not part of the completion record. */
+    reportSession(session, harness, state, now = new Date().toISOString()) {
+      requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+      requireThat(typeof harness === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(harness), "Invalid harness.");
+      requireThat(SESSION_STATES.includes(state), "Invalid session state.");
+      const changed = transaction(() => {
+        const current = db.prepare("SELECT harness, state FROM sessions WHERE session=?").get(session);
+        if (current?.harness === harness && current.state === state) return false;
+        db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET harness=excluded.harness, state=excluded.state, at=excluded.at")
+          .run(session, harness, state, now);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+        return true;
+      });
+      return changed;
     },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     apply(session, expected, input, actor, now = new Date().toISOString()) {
-      requireThat(typeof session === "string" && session.length, "Missing session identifier.");
-      const { record, changed } = transaction(() => {
-        const previous = read(session) ?? initial();
-        requireThat(expected === previous.revision, "Record changed. Reload it and retry.", "stale");
-        const record = transition(previous, input, actor, now);
-        if (record.revision === previous.revision) return { record, changed: false };
-        const body = JSON.stringify(record);
-        db.prepare("INSERT INTO records VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET body=excluded.body").run(session, body);
-        db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record.revision, actor, input.op, input.reason.trim(), now, body);
-        return { record, changed: true };
-      });
-      if (changed) for (const listener of listeners) {
-        try {
-          listener(session, record.revision);
-        } catch (error) {
-          process.emitWarning(error instanceof Error ? error : String(error));
-        }
-      }
-      return record;
+      return commit(session, input, actor, now, previous =>
+        requireThat(expected === previous.revision, "Record changed. Reload it and retry.", "stale"));
+    },
+    /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
+    seed(session, consumer, input, now = new Date().toISOString()) {
+      return commit(session, { reason: `Seeded by ${consumer}`, ...input, op: "seed" }, `consumer:${consumer}`, now, () => {});
+    },
+    summary: (session, now) => {
+      const record = read(session);
+      return record ? summarize(record, now) : null;
     },
     close: () => db.close(),
   };

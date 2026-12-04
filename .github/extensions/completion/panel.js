@@ -1,5 +1,21 @@
 const $ = id => document.getElementById(id);
+// Copilot serves this page from a loopback server; OpenChamber installs a bridge to its host service.
 const key = location.hash.slice(1);
+const host = globalThis.completionHost ?? {
+  live: true,
+  async request(path, command) {
+    const options = { headers: { "X-Completion-Key": key } };
+    if (command) {
+      options.method = "POST";
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(command);
+    }
+    const response = await fetch(path, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+  },
+};
 let snapshot;
 let edit;
 let requestVersion = 0;
@@ -22,6 +38,10 @@ function evidenceLink(value, title) {
   el.href = url.href;
   el.target = "_blank";
   el.rel = "noopener noreferrer";
+  if (host.openUrl) el.addEventListener("click", event => {
+    event.preventDefault();
+    host.openUrl(url.href).catch(error => message($("error"), error.message));
+  });
   return el;
 }
 
@@ -30,18 +50,7 @@ function message(el, value) {
   el.hidden = !value;
 }
 
-async function request(path, command) {
-  const options = { headers: { "X-Completion-Key": key } };
-  if (command) {
-    options.method = "POST";
-    options.headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(command);
-  }
-  const response = await fetch(path, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
-  return data;
-}
+const request = (path, command) => host.request(path, command);
 
 function begin(title, prepare, statement, scope) {
   edit = { revision: snapshot.record.revision, prepare };
@@ -75,6 +84,10 @@ function criterionRow(c, sources) {
       node("small", `Assigned ${new Date(c.next.since).toLocaleString()}`));
     if (c.next.handoff) article.append(evidenceLink(c.next.handoff, "Open handoff"));
   }
+  if (c.dueAt) {
+    const late = snapshot.summary.overdue?.includes(c.id);
+    article.append(node("small", `${late ? "Overdue since" : "Due"} ${new Date(c.dueAt).toLocaleString()}`, late ? "wait" : ""));
+  }
   if (c.verdict) {
     article.append(node("small", `${c.verdict.actor}: ${c.verdict.evidence}`));
     if (c.verdict.url) article.append(evidenceLink(c.verdict.url, "Open evidence"));
@@ -105,8 +118,13 @@ function criterionRow(c, sources) {
   return article;
 }
 
+function labelLine(labels) {
+  return node("small", labels.map(l => `${l.namespace}/${l.id}: ${l.value}`).join(" · "), "labels");
+}
+
 function render() {
   const { record, summary } = snapshot;
+  $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
   $("automatic").disabled = false;
   $("automatic").checked = record?.automatic ?? false;
   $("overview").replaceChildren();
@@ -121,6 +139,9 @@ function render() {
   $("overview").append(node("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
     node("p", record.outcome?.reason ?? record.status));
   if (summary.ready && !record.outcome) $("overview").append(node("p", "Criteria are settled. No outcome has been recorded."));
+  if (summary.overdue?.length) $("overview").append(node("p", `${summary.overdue.length} overdue criterion(s).`, "wait"));
+  if (record.guidance) $("overview").append(node("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
+  if (record.labels?.length) $("overview").append(labelLine(record.labels));
   if (record.outcome) $("overview").append(button("Reopen", () => begin("Reopen completion", reason => ({ op: "reopen", reason }))));
   for (const g of [...summary.groups, { id: null, title: "Ungrouped" }]) {
     const criteria = record.criteria.filter(c => c.group === g.id && c.state !== "retired");
@@ -133,12 +154,14 @@ function render() {
       `badge ${g.complete ? "done" : "wait"}`));
     block.append(title);
     if (g.summary) block.append(node("div", g.summary));
+    if (g.labels?.length) block.append(labelLine(g.labels));
     block.append(...criteria.map(c => criterionRow(c, record.sources)));
     $("groups").append(block);
   }
   for (const source of record.sources.filter(s => !s.removed)) {
     const el = node("div", "", "row");
-    el.append(evidenceLink(source.url, source.ask), source.scopeNote ? ` · ${source.scopeNote}` : "");
+    el.append(evidenceLink(source.url, source.ask), source.scopeNote ? ` · ${source.scopeNote}` : "",
+      source.identity ? node("small", source.identity) : "");
     const anchors = id => $(id).value.split("\n").map(line => line.trim()).filter(Boolean);
     el.append(button("Set scope", () => begin("Set goal source scope", reason => ({
       op: "scope", id: source.id, include: anchors("scope-include"), exclude: anchors("scope-exclude"), note: reason, reason,
@@ -204,7 +227,12 @@ $("edit").querySelector("form").addEventListener("submit", async event => {
     submit.disabled = false;
   }
 });
-const stream = new EventSource(`/events?key=${encodeURIComponent(key)}`);
-stream.onopen = stream.onmessage = refresh;
-stream.onerror = () => message($("error"), "Live updates disconnected. Reconnecting…");
+if (host.live) {
+  const stream = new EventSource(`/events?key=${encodeURIComponent(key)}`);
+  stream.onopen = stream.onmessage = refresh;
+  stream.onerror = () => message($("error"), "Live updates disconnected. Reconnecting…");
+} else {
+  host.onSession?.(() => void refresh());
+  setInterval(() => { if (document.visibilityState === "visible" && !$("edit").open) void refresh(); }, 3000);
+}
 void refresh();

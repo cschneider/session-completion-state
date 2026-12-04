@@ -1,4 +1,4 @@
-name: Validate Phase 1
+name: Validate
 
 on:
   pull_request:
@@ -20,14 +20,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-      - name: Check extension sources
+          cache: npm
+      - run: npm ci
+      - name: Check sources
         run: |
-          for file in .github/extensions/completion/*.mjs .github/extensions/completion/*.js; do
+          for file in .github/extensions/completion/*.mjs .github/extensions/completion/*.js opencode/*.mjs openchamber/*.mjs scripts/*.mjs; do
             node --check "$file" || exit
           done
-      - name: Test extension and enforce branch coverage
-        run: >
-          node --test --experimental-test-coverage
-          --test-coverage-include='.github/extensions/completion/core.mjs'
-          --test-coverage-include='.github/extensions/completion/stop.mjs'
-          --test-coverage-branches=90
+      - name: Test and enforce branch coverage
+        run: npm test
+      - name: Build the Copilot and OpenChamber packages
+        run: npm run package
