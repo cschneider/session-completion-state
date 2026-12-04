@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Completion</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script type="module" src="/panel.js"></script>
+</head>
+<body>
+<main>
+  <header><h1>Completion</h1><label><input id="automatic" type="checkbox" disabled> Continue automatically (experimental)</label></header>
+  <p id="error" role="alert" hidden></p>
+  <section id="overview" aria-label="Session status" aria-live="polite"></section>
+  <div id="groups"></div>
+  <details id="sources"><summary>Goal sources</summary><div></div></details>
+  <details id="history"><summary>Change history</summary><div></div></details>
+  <dialog id="edit">
+    <form>
+      <h2 id="edit-title"></h2>
+      <label id="edit-statement-label">Criterion<textarea id="edit-statement" maxlength="2000"></textarea></label>
+      <div id="edit-scope" hidden>
+        <label>Included anchors (one per line; blank means all)<textarea id="scope-include"></textarea></label>
+        <label>Excluded anchors (one per line)<textarea id="scope-exclude"></textarea></label>
+      </div>
+      <label>Reason or evidence<textarea id="edit-reason" maxlength="2000" required></textarea></label>
+      <p id="edit-error" role="alert" hidden></p>
+      <div class="row"><button id="cancel" type="button">Cancel</button><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+</main>
+</body>
+</html>
