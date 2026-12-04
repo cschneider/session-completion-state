@@ -1,14 +1,10 @@
-import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { createCanvas, joinSession } from "@microsoft/copilot-sdk/extension";
 import { adapter } from "./adapter.mjs";
+import { databasePath } from "./paths.mjs";
 import { openStore } from "./store.mjs";
 import { servePanel } from "./server.mjs";
 
-const directory = join(process.env.COPILOT_HOME || join(homedir(), ".copilot"), "extensions", "completion", "artifacts");
-mkdirSync(directory, { mode: 0o700, recursive: true });
-const store = openStore(join(directory, "completion.sqlite"));
+const store = openStore(databasePath());
 let session;
 const handlers = adapter(store, () => session?.sessionId, message => {
   void session.log(message, { level: "warning" });
@@ -42,3 +38,5 @@ session = await joinSession({
     },
   })] },
 });
+handlers.report(session.sessionId, "active");
+session.on("session.idle", () => handlers.report(session.sessionId, "idle"));

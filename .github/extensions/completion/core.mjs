@@ -16,16 +16,50 @@ export const initial = () => ({
 export const active = c => c.state !== "retired";
 export const unresolved = c => active(c) && (c.recheck || ["open", "blocked"].includes(c.state));
 export const eligible = criteria => criteria.some(active) && !criteria.some(unresolved);
+const clock = now => (now === undefined ? Date.now() : Date.parse(now));
+// A passed deadline makes an unresolved criterion actionable by the agent; it never settles it.
+export const overdue = (c, now) => unresolved(c) && Boolean(c.dueAt) && Date.parse(c.dueAt) <= clock(now);
+export const nextKind = (c, now) => (overdue(c, now) ? "agent" : c.next.kind);
 
-export function summarize(record) {
+export function summarize(record, now) {
   const pending = record.criteria.filter(unresolved);
-  const headline = record.outcome?.kind ?? (pending.some(c => c.next.kind === "user") ? "needs-user"
-    : !pending.length || pending.some(c => c.next.kind === "agent") ? "needs-agent" : "waiting-on-others");
+  const kinds = new Set(pending.map(c => nextKind(c, now)));
+  const headline = record.outcome?.kind ?? (kinds.has("user") ? "needs-user"
+    : !pending.length || kinds.has("agent") ? "needs-agent" : "waiting-on-others");
   return {
     headline,
     ready: eligible(record.criteria),
-    groups: record.groups.map(g => ({ ...g, complete: eligible(record.criteria.filter(c => c.group === g.id)) })),
+    overdue: pending.filter(c => overdue(c, now)).map(c => c.id),
+    groups: record.groups.map(g => ({ ...g, labels: g.labels ?? [],
+      complete: eligible(record.criteria.filter(c => c.group === g.id)) })),
   };
+}
+
+/** The consumer-facing view of one record; derived on every read, never stored. */
+export function view(record, { session, harness = null, sessionState = null, updatedAt = null } = {}, now) {
+  const summary = summarize(record, now);
+  const pending = record.criteria.filter(unresolved);
+  return {
+    session, harness, sessionState, updatedAt, revision: record.revision, status: record.status,
+    outcome: record.outcome, headline: summary.headline, ready: summary.ready,
+    orphaned: sessionState === "archived" && !record.outcome && pending.length > 0,
+    labels: record.labels ?? [], guidance: record.guidance ?? null,
+    nextActors: pending.map(c => ({ criterion: c.id, group: c.group, kind: nextKind(c, now), name: c.next.name,
+      since: c.next.since, unblock: c.next.unblock, dueAt: c.dueAt ?? null, overdue: overdue(c, now) })),
+    overdue: summary.overdue,
+    groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
+      complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
+    sources: record.sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, identity: s.identity ?? null,
+      role: s.role, removed: s.removed })),
+  };
+}
+
+/** Normalizes a source URL for lookup: lower-case host, no default port, fragment or trailing slash. */
+export function normalizeUrl(value) {
+  const url = new URL(value);
+  url.hash = "";
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+  return url.href;
 }
 
 function text(value, field, max = 2000) {
@@ -41,6 +75,45 @@ function id(value) {
 function list(value, name) {
   requireThat(Array.isArray(value) && value.length <= 100, `Invalid ${name}.`);
   return value;
+}
+
+function role(actor) {
+  if (actor === "agent" || actor === "user") return { kind: actor };
+  const consumer = typeof actor === "string" ? /^consumer:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/.exec(actor) : null;
+  requireThat(consumer, "Invalid actor.");
+  return { kind: "consumer", name: consumer[1] };
+}
+
+function time(value, field) {
+  requireThat(typeof value === "string" && Number.isFinite(Date.parse(value)), `Invalid ${field}.`);
+  return new Date(Date.parse(value)).toISOString();
+}
+
+// Guidance names locally installed instructions, such as a skill; it is never free text.
+function guidanceRef(value) {
+  requireThat(typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9:._/-]{0,199}$/.test(value) && !value.includes(".."),
+    "Guidance must reference installed instructions, such as skill:name.");
+  return value;
+}
+
+function setLabel(labels, namespace, key, value) {
+  const result = labels.filter(label => label.namespace !== namespace || label.id !== key);
+  if (value !== null) result.push({ namespace, id: key, value: text(value, "label value", 500) });
+  requireThat(result.length <= 100, "Too many labels.");
+  return result;
+}
+
+function addSource(record, input) {
+  const key = id(input.id);
+  requireThat(!record.sources.some(s => s.id === key), "Source identifier already exists.");
+  requireThat(["conversation", "work-item", "document"].includes(input.kind), "Invalid source kind.");
+  const url = link(input.url);
+  requireThat(!record.sources.some(s => s.url === url), "Source already exists or was removed.");
+  if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
+  record.sources.push({ id: key, kind: input.kind, url, ask: text(input.ask, "source ask"),
+    identity: input.identity ? text(input.identity, "source identity", 500) : null,
+    role: record.sources.length ? "added" : "initiating", referredBy: input.referredBy ?? null,
+    include: [], exclude: [], scopeNote: "", removed: false });
 }
 
 export function safeLink(value) {
@@ -102,12 +175,34 @@ function detach(record, source, keep) {
 
 export function transition(previous, input, actor, now) {
   requireThat(input && typeof input === "object", "Expected a command.");
-  requireThat(actor === "agent" || actor === "user", "Invalid actor.");
+  const who = role(actor);
   const record = structuredClone(previous);
   const { op } = input;
   const reason = text(input.reason, "change reason");
-  const user = actor === "user";
+  const user = who.kind === "user";
+  requireThat(who.kind !== "consumer" || ["seed", "label"].includes(op),
+    "A consumer can only seed a record and set its own labels.");
   switch (op) {
+    case "seed": {
+      requireThat(who.kind === "consumer", "Only a consumer can seed a record.");
+      const namespace = who.name;
+      record.namespaces ??= {};
+      record.namespaces[namespace] = { writable: input.writable === undefined
+        ? record.namespaces[namespace]?.writable ?? [] : [...new Set(list(input.writable, "writable keys").map(id))].sort() };
+      if (input.labels !== undefined) {
+        requireThat(input.labels && typeof input.labels === "object" && !Array.isArray(input.labels), "Invalid labels.");
+        for (const [key, value] of Object.entries(input.labels)) {
+          record.labels = setLabel(record.labels ?? [], namespace, id(key), value);
+        }
+      }
+      if (input.guidance !== undefined) {
+        requireThat(!record.guidance || record.guidance.consumer === namespace, "Another consumer set this record's guidance.");
+        record.guidance = input.guidance === null ? null : { consumer: namespace, ref: guidanceRef(input.guidance) };
+      }
+      // The initiating source is set only once; a session that already recorded sources keeps them.
+      if (input.source !== undefined && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
+      break;
+    }
     case "status":
       record.status = text(input.status, "status");
       break;
@@ -124,16 +219,13 @@ export function transition(previous, input, actor, now) {
       else record.groups[index] = group;
       break;
     }
-    case "source": {
-      const key = id(input.id);
-      requireThat(!record.sources.some(s => s.id === key), "Source identifier already exists.");
-      requireThat(["conversation", "work-item", "document"].includes(input.kind), "Invalid source kind.");
-      const url = link(input.url);
-      requireThat(!record.sources.some(s => s.url === url), "Source already exists or was removed.");
-      if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
-      record.sources.push({ id: key, kind: input.kind, url, ask: text(input.ask, "source ask"),
-        role: record.sources.length ? "added" : "initiating", referredBy: input.referredBy ?? null,
-        include: [], exclude: [], scopeNote: "", removed: false });
+    case "source":
+      addSource(record, input);
+      break;
+    case "identity": {
+      const source = one(record.sources, input.id);
+      requireThat(!source.removed, "Source was removed.");
+      source.identity = input.identity === null ? null : text(input.identity, "source identity", 500);
       break;
     }
     case "scope":
@@ -151,13 +243,13 @@ export function transition(previous, input, actor, now) {
       break;
     }
     case "label": {
-      requireThat(user, "Only the user can set consumer labels.");
       const namespace = id(input.namespace);
       const key = id(input.id);
-      const value = input.value === null ? null : text(input.value, "label value");
-      record.labels ??= [];
-      record.labels = record.labels.filter(label => label.namespace !== namespace || label.id !== key);
-      if (value !== null) record.labels.push({ namespace, id: key, value });
+      const writable = record.namespaces?.[namespace]?.writable ?? [];
+      requireThat(user || (who.kind === "consumer" && who.name === namespace) || (who.kind === "agent" && writable.includes(key)),
+        "This label is not writable by this actor.");
+      const target = input.group ? one(record.groups, input.group) : record;
+      target.labels = setLabel(target.labels ?? [], namespace, key, input.value === null ? null : input.value);
       break;
     }
     case "criterion": {
@@ -175,9 +267,10 @@ export function transition(previous, input, actor, now) {
       const state = material ? "open" : old?.state ?? "open";
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
+      const dueAt = input.dueAt === undefined ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
       const current = { ...old, id: key, group, statement, check: input.check, refs: references, local,
         revision: (old?.revision ?? 0) + (!old || material ? 1 : 0), state,
-        recheck: material || (old?.recheck ?? false), next: assignment,
+        recheck: material || (old?.recheck ?? false), next: assignment, dueAt,
         protected: user || (old?.protected ?? false), verdict: material ? null : old?.verdict ?? null };
       if (old) record.criteria[record.criteria.indexOf(old)] = current;
       else record.criteria.push(current);

@@ -44,7 +44,7 @@ export async function servePanel(adapter, sessionId) {
           !(req.method === "GET" && url.pathname === "/events" && url.searchParams.get("key") === token)) {
         return send(403, { error: "Missing panel key." });
       }
-      if (req.method === "GET" && url.pathname === "/state") return send(200, adapter.snapshot(sessionId));
+      if (req.method === "GET" && url.pathname === "/state") return send(200, { ...adapter.snapshot(sessionId), capabilities: adapter.capabilities });
       if (req.method === "GET" && url.pathname === "/history") return send(200, adapter.history(sessionId));
       if (req.method === "GET" && url.pathname === "/events") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Completion</title>
-  <link rel="stylesheet" href="/panel.css">
-  <script type="module" src="/panel.js"></script>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
 </head>
 <body>
 <main>
-  <header><h1>Completion</h1><label><input id="automatic" type="checkbox" disabled> Continue automatically (experimental)</label></header>
+  <header><h1>Completion</h1><label id="automatic-control"><input id="automatic" type="checkbox" disabled> Continue automatically (experimental)</label></header>
   <p id="error" role="alert" hidden></p>
   <section id="overview" aria-label="Session status" aria-live="polite"></section>
   <div id="groups"></div>
