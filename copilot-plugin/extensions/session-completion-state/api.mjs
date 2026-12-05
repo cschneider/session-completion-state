@@ -4,6 +4,9 @@ import { ACTORS, CHECKS, OUTCOMES, RESULTS, SOURCE_KINDS, requireThat, summarize
 
 export const SKILL = "completion-criteria";
 export const SKILL_LINE = `Follow the \`${SKILL}\` skill when you create or update completion criteria.`;
+export const START_LINE = "When the user gives you work (a task, or an issue, ticket, pull request or document link), " +
+  "create the completion record before your first investigation step or change: link the goal source and add the initial criteria. " +
+  "Do not wait for a skill or playbook to ask for it.";
 
 const object = { type: "object" };
 const string = { type: "string" };
@@ -22,7 +25,7 @@ export const TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with identity, a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
       id: string, title: string, summary: string, status: string,

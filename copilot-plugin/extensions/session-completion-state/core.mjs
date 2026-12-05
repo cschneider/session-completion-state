@@ -233,7 +233,7 @@ export function transition(previous, input, actor, now) {
       addSource(record, input);
       break;
     case "identity": {
-      const source = one(record.sources, input.id);
+      const source = one(record.sources, input.id ?? input.source);
       requireThat(!source.removed, "Source was removed.");
       source.identity = input.identity === null ? null : text(input.identity, "source identity", 500);
       break;
