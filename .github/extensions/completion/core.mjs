@@ -13,6 +13,16 @@ export const initial = () => ({
   revision: 0, status: "", outcome: null, automatic: false, groups: [], sources: [], criteria: [],
 });
 
+export const SOURCE_KINDS = ["conversation", "work-item", "document"];
+export const CHECKS = ["judgment", "manual"];
+export const ACTORS = ["agent", "user", "external"];
+export const RESULTS = ["met", "waived"];
+export const OUTCOMES = ["completed", "abandoned", "not-ours"];
+
+function oneOf(values, value, field) {
+  requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
+}
+
 export const active = c => c.state !== "retired";
 export const unresolved = c => active(c) && (c.recheck || ["open", "blocked"].includes(c.state));
 export const eligible = criteria => criteria.some(active) && !criteria.some(unresolved);
@@ -106,7 +116,7 @@ function setLabel(labels, namespace, key, value) {
 function addSource(record, input) {
   const key = id(input.id);
   requireThat(!record.sources.some(s => s.id === key), "Source identifier already exists.");
-  requireThat(["conversation", "work-item", "document"].includes(input.kind), "Invalid source kind.");
+  oneOf(SOURCE_KINDS, input.kind, "source kind");
   const url = link(input.url);
   requireThat(!record.sources.some(s => s.url === url), "Source already exists or was removed.");
   if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
@@ -138,7 +148,7 @@ function one(items, key) {
 }
 
 function next(value, previous, now) {
-  requireThat(["agent", "user", "external"].includes(value?.kind), "Invalid next actor.");
+  oneOf(ACTORS, value?.kind, "next actor kind");
   const name = value.kind === "external" ? text(value.name, "external actor", 160) : null;
   return {
     kind: value.kind, name,
@@ -257,7 +267,7 @@ export function transition(previous, input, actor, now) {
       const old = record.criteria.find(c => c.id === key);
       requireThat(!old || (active(old) && (user || !old.protected)), "Criterion is retired or protected by a user decision.");
       const statement = text(input.statement, "criterion statement");
-      requireThat(["judgment", "manual"].includes(input.check), "Invalid check.");
+      oneOf(CHECKS, input.check, "check");
       const group = input.group === undefined ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
       const references = refs(input.refs ?? old?.refs ?? [], record.sources);
       const local = input.local ?? old?.local ?? !references.length;
@@ -318,7 +328,7 @@ export function transition(previous, input, actor, now) {
         criterion.recheck = false;
       } else {
         requireThat(input.criterionRevision === criterion.revision, "Evidence is for an obsolete criterion revision.", "stale");
-        requireThat(["met", "waived"].includes(input.result), "Invalid verdict.");
+        oneOf(RESULTS, input.result, "verdict result");
         requireThat(user || (input.result !== "waived" && criterion.check !== "manual"), "This verdict requires a user decision.");
         criterion.verdict = { result: input.result, evidence: text(input.evidence, "evidence"),
           url: input.url ? link(input.url) : null, actor, criterionRevision: criterion.revision, at: now };
@@ -349,7 +359,7 @@ export function transition(previous, input, actor, now) {
     }
     case "outcome":
       requireThat(record.outcome === null, "Reopen the record before replacing its outcome.");
-      requireThat(["completed", "abandoned", "not-ours"].includes(input.kind), "Invalid outcome.");
+      oneOf(OUTCOMES, input.kind, "outcome kind");
       requireThat(input.kind !== "completed" || eligible(record.criteria), "Unresolved criteria prevent completion.");
       record.outcome = { kind: input.kind, reason, actor, at: now };
       break;

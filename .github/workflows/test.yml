@@ -31,3 +31,5 @@ jobs:
         run: npm test
       - name: Build the Copilot and OpenChamber packages
         run: npm run package
+      - name: Check the committed Copilot plugin matches the build
+        run: git diff --exit-code -- copilot-plugin

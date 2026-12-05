@@ -28,22 +28,34 @@ the [architecture](docs/architecture.md).
 
 ## Install
 
-Download the archives and `SHA256SUMS` from a
-[release](https://github.com/cschneider/session-completion-state/releases) and compare
-`shasum -a 256 <archive>` with the matching line. Both harnesses share one local store, so a
-consumer sees every session on the machine.
+Each harness installs the tools, the panel and the `completion-criteria` skill from one artifact
+of one release. Both harnesses share one local store, so a consumer sees every session on the
+machine.
 
-- **GitHub Copilot (CLI and Desktop):** extract `session-completion-state-copilot.zip` into your
-  user extensions directory, `~/.copilot/extensions` by default, so that
-  `~/.copilot/extensions/completion/extension.mjs` exists. Start a new session, or reload
-  extensions. Ask Copilot to track a request with the Completion tools, then open the
-  **Completion** canvas.
-- **OpenChamber:** add `openchamber-extension.zip` in **Settings → Extensions** and approve its
-  OpenCode plugin and panel service. The plugin gives OpenCode sessions the same tools; the
-  **Completion** panel shows the current chat's record. Use OpenChamber 2.8.2 or later and OpenCode
-  2.4.4 or later.
-- **Standalone OpenCode:** extract the OpenChamber archive and add the absolute path of its
-  `plugin` directory to `plugins` in `opencode.json(c)`.
+- **GitHub Copilot (CLI and Desktop):** register this repository as a plugin marketplace and
+  install the plugin:
+
+  ```sh
+  copilot plugin marketplace add cschneider/session-completion-state
+  copilot plugin install session-completion-state@session-completion-state
+  ```
+
+  Start a new session. Ask Copilot to track a request with the Completion tools, then open the
+  **Completion** canvas. If you installed an earlier release into
+  `~/.copilot/extensions/completion`, remove that folder
+  (`rm -rf ~/.copilot/extensions/completion`); until then the plugin stays inactive and logs a
+  warning, and the old copy keeps serving the tools. Records are kept either way.
+- **OpenChamber:** download `openchamber-extension.zip` and `SHA256SUMS` from a
+  [release](https://github.com/cschneider/session-completion-state/releases), compare
+  `shasum -a 256 openchamber-extension.zip` with its line, add the archive in
+  **Settings → Extensions**, and approve its OpenCode plugin, skills and panel service.
+  OpenChamber loads the plugin and the skill into the OpenCode it manages; the **Completion**
+  panel shows the current chat's record. Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
+- **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
+  `plugin` folder to `plugins` and of its `skills` folder to `skills` in `opencode.json(c)`.
+
+If the skill is missing or from another release, `completion_read` returns a setup warning and the
+tools keep working.
 
 No watcher, provider credentials, or Node package installation is required. The panel provides
 user corrections, evidence, waivers, source scope, labels, deadlines, and change history.
@@ -79,12 +91,13 @@ verdicts, status, or outcomes. See [Consumers](docs/architecture.md#consumers).
 The `completion` command line offers the consumer interface:
 
 ```sh
-node ~/.copilot/extensions/completion/cli.mjs list --label board/queue=support
-node ~/.copilot/extensions/completion/cli.mjs lookup --url https://example.test/issue/1
-node ~/.copilot/extensions/completion/cli.mjs seed <session> --consumer board \
+completion="node <plugin>/extensions/session-completion-state/cli.mjs"   # see `copilot plugin list` for <plugin>
+$completion list --label board/queue=support
+$completion lookup --url https://example.test/issue/1
+$completion seed <session> --consumer board \
   --source-url https://example.test/issue/1 --source-kind work-item --source-ask "Fix the issue" \
   --label queue=support --writable owner --guidance skill:board-item
-node ~/.copilot/extensions/completion/cli.mjs changes --follow
+$completion changes --follow
 ```
 
 `view` and `export` print one record's view or a read-only snapshot with its history. The same
@@ -97,22 +110,26 @@ With Node.js 22.13 or later:
 ```sh
 npm ci
 npm test          # tests, with a 90% branch-coverage gate on core.mjs and stop.mjs
-npm run package   # dist/: Copilot extension, OpenChamber extension, zips and SHA256SUMS
+npm run package   # dist/: Copilot plugin, OpenChamber extension, zips and SHA256SUMS;
+                  # also refreshes copilot-plugin/, which the marketplace installs
 ```
 
 Opening this checkout as a trusted Copilot Desktop project loads the extension from
-`.github/extensions/completion` directly.
+`.github/extensions/completion` directly. The skill is in `skills/completion-criteria/`;
+`test/fixtures/parity/` holds a neutral request and the record shape both harnesses should produce.
 
 For a Desktop smoke test, create a synthetic criterion, open the panel, reload the extension in
 the same session, and confirm the record remains. For continuation, enable it in a throwaway
 session and let the agent naturally stop with an actionable synthetic criterion; then repeat
 with only a criterion waiting for the user. The first should continue and the second should
 pause. For OpenChamber, install the built `dist/openchamber-extension` folder, record a criterion
-from a chat, and confirm the Completion panel follows the chat you select.
+from a chat, and confirm the Completion panel follows the chat you select. Before a release, run
+the parity request in both harnesses and compare criteria, checks, verdict states and next actors.
 
 ## Release
 
-1. Bump `version` in `package.json` in a pull request and merge it.
+1. Bump `version` in `package.json`, run `npm run package` so `copilot-plugin/` carries the new
+   version, and merge that pull request. CI fails if `copilot-plugin/` differs from the build.
 2. On `main`, run `npm ci && npm test && npm run package`.
 3. Tag `v<version>`, push the tag, and create the GitHub release with `dist/*.zip` and
    `dist/SHA256SUMS`.

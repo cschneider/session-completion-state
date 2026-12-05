@@ -1,0 +1,54 @@
+---
+name: completion-criteria
+description: Keep a session's completion record useful. Use whenever you create or update completion criteria, link goal sources, record verdicts or decide who acts next with completion_read and completion_update.
+---
+
+# Completion criteria
+
+The completion record says what must be true for this session's work to be done, which source
+asked for it, who acts next, and how the work ended. These rules keep it accurate. Read the record
+with `completion_read` before changing it, and pass its current `revision` as `expectedRevision`.
+
+## Rules
+
+1. **One criterion per independently verifiable finding or deliverable.** If two things can be
+   established or fail separately, they are two criteria. Put related criteria in a group
+   (`op: "group"`, then `group` on each criterion) instead of merging them, so one unknown does
+   not hide what is already established.
+2. **Link the goal source before the first criterion.** Add the place the work was asked for with
+   `op: "source"` and the `kind` it came from: `conversation` (a chat thread), `work-item` (an issue
+   or ticket) or `document` (requirements or a design). Reference it from each criterion with
+   `refs`. A request made only in this session needs no source; set `local: true`.
+3. **Choose the check.** Use `check: "judgment"` when evidence available to the session can decide
+   the criterion. Use `check: "manual"` only when the user must decide.
+4. **Record a verdict as soon as evidence establishes it** (`op: "verdict"`, `result: "met"`, the
+   evaluated `criterionRevision`, `evidence` and a `url` when there is one). A result you could not
+   verify stays open, with the missing evidence named in `status` or in the criterion's next step;
+   it is not a negative verdict.
+5. **Hand off only after the request is out.** Set `next` to `external` (with `name`) or `user`
+   only after you sent the request or asked the question, and give the exact `unblock` condition
+   and, if there is one, a `handoff` link. Missing evidence that you can still pursue keeps
+   `next.kind: "agent"`.
+6. **Record the outcome separately** (`op: "outcome"`), and only when the criteria support it:
+   `completed` needs every criterion met or waived. A merged change or a closed ticket is
+   evidence for a criterion, not an outcome.
+
+Keep `status` to one or two sentences about where the work stands. Use `dueAt` on a criterion that
+has a deadline. Follow any `guidance` the record carries in addition to these rules.
+
+## Example
+
+A request in an issue: "The nightly export failed on Tuesday. Find out why, fix it, and confirm
+Wednesday's export completed."
+
+| Criterion | Check | State after the first investigation |
+| --- | --- | --- |
+| `cause` — Identify why Tuesday's export failed | judgment | met: the job log shows the storage credential expired at 01:00 |
+| `fix` — Renew the credential and update the job | judgment | met: renewal recorded in the change log |
+| `rerun` — Wednesday's export completed | judgment | open, next actor agent: Wednesday's run has not started yet |
+| `rotation` — Decide whether credentials should rotate automatically | manual | open, next actor user: question asked in the issue |
+
+All four reference the issue (`kind: "work-item"`) and sit in one group. Merging them into
+"Export fixed" would have hidden that the cause and fix are established while the rerun is still
+pending. The rotation question waits on the user only because it was asked; until then the agent
+would still own it.

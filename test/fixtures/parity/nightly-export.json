@@ -1,0 +1,24 @@
+{
+  "request": {
+    "kind": "work-item",
+    "url": "https://example.test/issues/42",
+    "text": "The nightly export failed on Tuesday. Find out why, fix it, and confirm Wednesday's export completed. Also: should the storage credential rotate automatically?"
+  },
+  "evidence": [
+    "Tuesday's job log: 01:00 storage authentication failed, credential expired.",
+    "Change log: credential renewed and job configuration updated at 09:10.",
+    "Wednesday's run is scheduled for 01:00 tomorrow and has not started.",
+    "The rotation question was asked in the issue and is unanswered."
+  ],
+  "expected": {
+    "sources": [{ "kind": "work-item" }],
+    "groups": 1,
+    "criteria": [
+      { "about": "cause of Tuesday's failure", "check": "judgment", "state": "met" },
+      { "about": "credential renewed and job updated", "check": "judgment", "state": "met" },
+      { "about": "Wednesday's export completed", "check": "judgment", "state": "open", "next": "agent" },
+      { "about": "automatic credential rotation decision", "check": "manual", "state": "open", "next": "user" }
+    ],
+    "outcome": null
+  }
+}

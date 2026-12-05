@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
+import { recordWarnings, sessionApi, skillWarning } from "../.github/extensions/completion/api.mjs";
 import { initial, summarize, transition, view } from "../.github/extensions/completion/core.mjs";
 import { databasePath, legacyDatabase, stateDirectory } from "../.github/extensions/completion/paths.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
@@ -185,8 +186,12 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
   try {
     const binding = adapter(store, () => "current", () => {});
     assert.equal(binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }), undefined);
+    assert.match(binding.hooks.onSessionStart({ sessionId: "current", source: "new" }).additionalContext, /completion-criteria/);
+    assert.equal(store.changes().length, 0, "sessions without a record are not reported");
     store.seed("current", "board", { guidance: "skill:board-item" }, now);
-    assert.match(binding.hooks.onSessionStart({ sessionId: "current", source: "new" }).additionalContext, /skill:board-item/);
+    const context = binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }).additionalContext;
+    assert.match(context, /completion-criteria/);
+    assert.match(context, /skill:board-item/);
     assert.equal(binding.hooks.onUserPromptSubmitted({ sessionId: "child", prompt: "x" }), undefined);
     assert.equal(store.view("current").sessionState, "active");
     binding.report("current", "idle");
@@ -234,7 +239,8 @@ test("the OpenCode plugin exposes the shared tools and records session lifecycle
     assert.equal(updated.record.status, "Working");
     assert.equal((await call("completion_update", { expectedRevision: 0, op: "status", status: "Lost", reason: "Race" })).code, "stale");
     assert.equal((await call("completion_read", {}, "not-a-session")).code, "session");
-    assert.throws(() => run({ store: { reportSession() { throw new Error("disk"); } } }, "completion_read", "ses_x"), /disk/);
+    const broken = { api: { read: () => ({}) }, store: { read: () => ({}), reportSession() { throw new Error("disk"); } } };
+    assert.throws(() => run(broken, "completion_read", "ses_x"), /disk/);
   } finally {
     fake.release();
     dispose?.();
@@ -301,4 +307,55 @@ test("the consumer CLI seeds, looks up and lists records", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("enumeration errors name the accepted values", () => {
+  assert.throws(() => apply(initial(), { op: "source", id: "s", kind: "issue", url: "https://example.test/1", ask: "x" }),
+    /source kind: use one of conversation, work-item, document/);
+  assert.throws(() => apply(initial(), { op: "criterion", id: "c", statement: "x", check: "auto" }), /check: use one of judgment, manual/);
+  assert.throws(() => apply(initial(), { op: "criterion", id: "c", statement: "x", check: "judgment", next: { kind: "team" } }),
+    /next actor kind: use one of agent, user, external/);
+});
+
+test("the skill check and record warnings are advisory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "completion-skill-"));
+  try {
+    assert.match(skillWarning(join(dir, "missing"), "1.0.0"), /not installed/);
+    assert.match(skillWarning(undefined, null), /not installed/);
+    await writeFile(join(dir, "SKILL.md"), "---\nname: completion-criteria\n---\n");
+    assert.equal(skillWarning(dir, null), null);
+    assert.match(skillWarning(dir, "1.0.0"), /unknown version.*1\.0\.0/);
+    await writeFile(join(dir, "version.json"), JSON.stringify({ version: "0.9.0" }));
+    assert.match(skillWarning(dir, "1.0.0"), /0\.9\.0.*1\.0\.0/);
+    await writeFile(join(dir, "version.json"), JSON.stringify({ version: "1.0.0" }));
+    assert.equal(skillWarning(dir, "1.0.0"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  let r = apply(initial(), { op: "criterion", id: "c", statement: "Do it", check: "judgment" });
+  assert.match(recordWarnings(r)[0], /no goal source/);
+  r = apply(r, { op: "source", id: "issue", ...source });
+  assert.deepEqual(recordWarnings(r), []);
+  const store = openStore(":memory:");
+  try {
+    const api = sessionApi(store, { setupWarning: "Reinstall." });
+    assert.deepEqual(api.read("s").warnings, ["Reinstall."]);
+    assert.deepEqual(api.update("s", { expectedRevision: 0, op: "status", status: "x", reason: "y" }, "agent").warnings, ["Reinstall."]);
+  } finally {
+    store.close();
+  }
+});
+
+test("every packaged copy of the skill matches the source", async () => {
+  const expected = await readFile("skills/completion-criteria/SKILL.md", "utf8");
+  assert.match(expected, /^---\nname: completion-criteria\n/);
+  assert.equal(await readFile("copilot-plugin/skills/completion-criteria/SKILL.md", "utf8"), expected);
+  const plugin = JSON.parse(await readFile("copilot-plugin/plugin.json", "utf8"));
+  const { version } = JSON.parse(await readFile("package.json", "utf8"));
+  assert.deepEqual([plugin.version, plugin.extensions, plugin.skills], [version, "extensions/", "skills/"]);
+  for (const file of ["extensions/session-completion-state/version.json", "skills/completion-criteria/version.json"]) {
+    assert.equal(JSON.parse(await readFile(`copilot-plugin/${file}`, "utf8")).version, version);
+  }
+  const market = JSON.parse(await readFile(".github/plugin/marketplace.json", "utf8"));
+  assert.equal(market.plugins[0].source, "./copilot-plugin");
 });

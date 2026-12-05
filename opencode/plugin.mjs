@@ -1,13 +1,15 @@
 // OpenCode v2 server plugin: the completion tools for OpenCode sessions, with session state.
 // OpenCode supplies the host; the store is shared with every other harness on this machine.
 import { CompletionError } from "../.github/extensions/completion/core.mjs";
-import { sessionApi, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
+import { fileURLToPath } from "node:url";
+import { SKILL, SKILL_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 
 export const GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - Derive criteria early from the request and its sources, keep the status current, and record verdicts with evidence.
 - Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
+- ${SKILL_LINE}
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
 - Automatic continuation is not available in OpenCode; state what remains when you stop.`;
 const SESSION = /^ses[\w-]{1,160}$/;
@@ -15,10 +17,14 @@ const LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived
 
 let shared;
 
+// The packaged plugin sits beside the skills folder; the build defines the release version.
+const VERSION = typeof __COMPLETION_VERSION__ === "string" ? __COMPLETION_VERSION__ : null;
+const SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
+
 function open() {
   if (!shared) {
     const store = openStore(databasePath());
-    shared = { store, api: sessionApi(store), hosts: new Set() };
+    shared = { store, api: sessionApi(store, { setupWarning: skillWarning(SKILL_DIRECTORY, VERSION) }), hosts: new Set() };
   }
   return shared;
 }
@@ -26,8 +32,9 @@ function open() {
 export function run(state, name, session, args) {
   if (typeof session !== "string" || !SESSION.test(session)) return { error: "Unknown OpenCode session.", code: "session" };
   try {
-    state.store.reportSession(session, "opencode", "active");
-    return name === "completion_read" ? state.api.read(session) : state.api.update(session, args ?? {}, "agent");
+    const result = name === "completion_read" ? state.api.read(session) : state.api.update(session, args ?? {}, "agent");
+    if (state.store.read(session)) state.store.reportSession(session, "opencode", "active");
+    return result;
   } catch (error) {
     if (error instanceof CompletionError) return { error: error.message, code: error.code };
     throw error;

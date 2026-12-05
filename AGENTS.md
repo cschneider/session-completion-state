@@ -1,8 +1,16 @@
 # Agent guidance
 
 Read [docs/vision.md](docs/vision.md) and [docs/architecture.md](docs/architecture.md) first.
-They define the design and scope. The Phase 1 implementation lives in
-`.github/extensions/completion/`.
+They define the design and scope. Phases 1 and 2 are implemented; Phase 3 (deadline wake-up) is not.
+
+- The core, store, application API and Copilot adapter live in `.github/extensions/completion/`.
+  `core.mjs` is pure; only `store.mjs` and `paths.mjs` touch the database. The OpenCode plugin is
+  `opencode/plugin.mjs`, the OpenChamber service and panel bridge are in `openchamber/`. Every
+  harness uses the same `api.mjs` tools and the same panel files.
+- The bundled skill is `skills/completion-criteria/`; it stays generic. `copilot-plugin/` is a
+  generated build that `npm run package` refreshes; never edit it by hand.
+- Validate with `npm test` (keeps 90% branch coverage on `core.mjs` and `stop.mjs`) and
+  `npm run package`. Install packages from the public npm registry only.
 
 - Keep the boundary with the
   [session source watcher](https://github.com/cschneider/session-source-watcher): this project
