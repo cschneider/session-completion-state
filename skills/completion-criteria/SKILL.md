@@ -33,7 +33,14 @@ skill that does not mention the record does not make it optional.
    only after you sent the request or asked the question, and give the exact `unblock` condition
    and, if there is one, a `handoff` link. Missing evidence that you can still pursue keeps
    `next.kind: "agent"`.
-6. **Record the outcome separately** (`op: "outcome"`), and only when the criteria support it:
+6. **A work item's own end state is a criterion.** When the goal source is a work item (an issue,
+   ticket or pull request), add a criterion with `endState: true` for the state that ends it, such
+   as resolved, merged or closed, referencing that work item. When someone else brings it there,
+   wait on them as `external` instead of recording an outcome.
+7. **New information reopens the work.** When a source update or the user brings a new in-scope
+   question, add a criterion for it. If new evidence calls an existing verdict into question,
+   mark that criterion for recheck. Respect explicit user decisions when reopening work.
+8. **Record the outcome separately** (`op: "outcome"`), and only when the criteria support it:
    `completed` needs every criterion met or waived. A merged change or a closed ticket is
    evidence for a criterion, not an outcome.
 
@@ -51,8 +58,9 @@ Wednesday's export completed."
 | `fix` — Renew the credential and update the job | judgment | met: renewal recorded in the change log |
 | `rerun` — Wednesday's export completed | judgment | open, next actor agent: Wednesday's run has not started yet |
 | `rotation` — Decide whether credentials should rotate automatically | manual | open, next actor user: question asked in the issue |
+| `closed` — Issue closed (`endState: true`) | judgment | open, next actor external: issue assignee closes it after verification |
 
-All four reference the issue (`kind: "work-item"`) and sit in one group. Merging them into
+All five reference the issue (`kind: "work-item"`) and sit in one group. Merging them into
 "Export fixed" would have hidden that the cause and fix are established while the rerun is still
 pending. The rotation question waits on the user only because it was asked; until then the agent
 would still own it.

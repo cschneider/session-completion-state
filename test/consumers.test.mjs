@@ -375,6 +375,9 @@ test("the skill check and record warnings are advisory", async () => {
   let r = apply(initial(), { op: "criterion", id: "c", statement: "Do it", check: "judgment" });
   assert.match(recordWarnings(r)[0], /no goal source/);
   r = apply(r, { op: "source", id: "issue", ...source });
+  assert.match(recordWarnings(r)[0], /no end-state criterion/);
+  r = apply(r, { op: "criterion", id: "closed", statement: "Issue closed", check: "judgment",
+    refs: [{ source: "issue", anchor: "status" }], endState: true });
   assert.deepEqual(recordWarnings(r), []);
   const store = openStore(":memory:");
   try {

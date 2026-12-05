@@ -171,11 +171,20 @@ function refs(value, sources) {
   return result;
 }
 
+function referencesWorkItem(record, references) {
+  return record.sources.some(s => s.kind === "work-item" && references.some(r => r.source === s.id));
+}
+
+function setReferences(record, criterion, references) {
+  criterion.refs = references;
+  if (criterion.endState && !referencesWorkItem(record, references)) criterion.endState = false;
+}
+
 function detach(record, source, keep) {
   for (const criterion of record.criteria.filter(active)) {
     const remaining = criterion.refs.filter(r => r.source !== source || keep(r));
     if (remaining.length === criterion.refs.length) continue;
-    criterion.refs = remaining;
+    setReferences(record, criterion, remaining);
     if (!remaining.length && !criterion.local) {
       criterion.state = "retired";
       criterion.recheck = false;
@@ -278,9 +287,13 @@ export function transition(previous, input, actor, now) {
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
       const dueAt = input.dueAt === undefined ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
+      const endState = input.endState === undefined ? old?.endState ?? false : input.endState;
+      requireThat(typeof endState === "boolean", "endState must be true or false.");
+      requireThat(!endState || referencesWorkItem(record, references),
+        "An endState criterion must reference a work-item source.");
       const current = { ...old, id: key, group, statement, check: input.check, refs: references, local,
         revision: (old?.revision ?? 0) + (!old || material ? 1 : 0), state,
-        recheck: material || (old?.recheck ?? false), next: assignment, dueAt,
+        recheck: material || (old?.recheck ?? false), next: assignment, dueAt, endState,
         protected: user || (old?.protected ?? false), verdict: material ? null : old?.verdict ?? null };
       if (old) record.criteria[record.criteria.indexOf(old)] = current;
       else record.criteria.push(current);
@@ -308,11 +321,13 @@ export function transition(previous, input, actor, now) {
         criterion.next = next(criterion.check === "manual" ? { kind: "user", unblock: "Recheck the evidence and record a manual decision." }
           : { kind: "agent" }, criterion.next, now);
       } else if (op === "withdraw") {
+        requireThat(typeof input.source === "string" && typeof input.anchor === "string",
+          "withdraw removes one source reference: give source and anchor as well as the criterion id.");
         const source = one(record.sources, input.source);
         const anchor = text(input.anchor, "withdrawn anchor");
         const remaining = criterion.refs.filter(r => r.source !== source.id || r.anchor !== anchor);
         requireThat(remaining.length < criterion.refs.length, "No matching source reference.");
-        criterion.refs = remaining;
+        setReferences(record, criterion, remaining);
         if (!remaining.length && !criterion.local) {
           criterion.state = "retired";
           criterion.recheck = false;
@@ -349,9 +364,9 @@ export function transition(previous, input, actor, now) {
         criterion.proposedMove = { target, url: link(input.url) };
       } else {
         criterion.documentedBy = link(input.url);
-        criterion.refs = [...criterion.refs.filter(r =>
+        setReferences(record, criterion, [...criterion.refs.filter(r =>
           (r.source !== target.source || r.anchor !== target.anchor) &&
-          (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target];
+          (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target]);
         if (!input.fromSource) criterion.local = false;
         delete criterion.proposedMove;
       }

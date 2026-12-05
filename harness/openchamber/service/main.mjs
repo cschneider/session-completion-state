@@ -198,11 +198,18 @@ function refs(value, sources) {
   requireThat(new Set(result.map((r) => JSON.stringify([r.source, r.anchor]))).size === result.length, "Duplicate source reference.");
   return result;
 }
+function referencesWorkItem(record, references) {
+  return record.sources.some((s) => s.kind === "work-item" && references.some((r) => r.source === s.id));
+}
+function setReferences(record, criterion, references) {
+  criterion.refs = references;
+  if (criterion.endState && !referencesWorkItem(record, references)) criterion.endState = false;
+}
 function detach(record, source, keep) {
   for (const criterion of record.criteria.filter(active)) {
     const remaining = criterion.refs.filter((r) => r.source !== source || keep(r));
     if (remaining.length === criterion.refs.length) continue;
-    criterion.refs = remaining;
+    setReferences(record, criterion, remaining);
     if (!remaining.length && !criterion.local) {
       criterion.state = "retired";
       criterion.recheck = false;
@@ -308,6 +315,12 @@ function transition(previous, input, actor, now) {
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
       const dueAt = input.dueAt === void 0 ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
+      const endState = input.endState === void 0 ? old?.endState ?? false : input.endState;
+      requireThat(typeof endState === "boolean", "endState must be true or false.");
+      requireThat(
+        !endState || referencesWorkItem(record, references),
+        "An endState criterion must reference a work-item source."
+      );
       const current = {
         ...old,
         id: key,
@@ -321,6 +334,7 @@ function transition(previous, input, actor, now) {
         recheck: material || (old?.recheck ?? false),
         next: assignment,
         dueAt,
+        endState,
         protected: user || (old?.protected ?? false),
         verdict: material ? null : old?.verdict ?? null
       };
@@ -348,11 +362,15 @@ function transition(previous, input, actor, now) {
         criterion.verdict = null;
         criterion.next = next(criterion.check === "manual" ? { kind: "user", unblock: "Recheck the evidence and record a manual decision." } : { kind: "agent" }, criterion.next, now);
       } else if (op === "withdraw") {
+        requireThat(
+          typeof input.source === "string" && typeof input.anchor === "string",
+          "withdraw removes one source reference: give source and anchor as well as the criterion id."
+        );
         const source = one(record.sources, input.source);
         const anchor = text(input.anchor, "withdrawn anchor");
         const remaining = criterion.refs.filter((r) => r.source !== source.id || r.anchor !== anchor);
         requireThat(remaining.length < criterion.refs.length, "No matching source reference.");
-        criterion.refs = remaining;
+        setReferences(record, criterion, remaining);
         if (!remaining.length && !criterion.local) {
           criterion.state = "retired";
           criterion.recheck = false;
@@ -393,7 +411,7 @@ function transition(previous, input, actor, now) {
         criterion.proposedMove = { target, url: link(input.url) };
       } else {
         criterion.documentedBy = link(input.url);
-        criterion.refs = [...criterion.refs.filter((r) => (r.source !== target.source || r.anchor !== target.anchor) && (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target];
+        setReferences(record, criterion, [...criterion.refs.filter((r) => (r.source !== target.source || r.anchor !== target.anchor) && (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target]);
         if (!input.fromSource) criterion.local = false;
         delete criterion.proposedMove;
       }
@@ -454,7 +472,7 @@ var TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 },
       op: { ...string, enum: AGENT_OPERATIONS },
@@ -475,6 +493,7 @@ var TOOL_SPECS = [
       proposed: { type: "boolean" },
       local: { type: "boolean" },
       material: { type: "boolean" },
+      endState: { type: "boolean", description: "Op criterion: this criterion is the end state of the work-item source it references (resolved, merged, closed)." },
       identity: nullableString,
       dueAt: nullableString,
       namespace: string,
@@ -498,6 +517,11 @@ function recordWarnings(record) {
   const warnings = [];
   if (record?.criteria.length && !record.sources.some((s) => !s.removed)) {
     warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
+  }
+  for (const source of record?.sources ?? []) {
+    if (source.removed || source.kind !== "work-item") continue;
+    const covered = record.criteria.some((c) => c.state !== "retired" && c.endState && c.refs.some((r) => r.source === source.id));
+    if (!covered) warnings.push(`The work item "${source.id}" has no end-state criterion. Add one (endState: true) for the state that ends it, such as resolved or merged; when someone else brings it there, wait on them.`);
   }
   return warnings;
 }

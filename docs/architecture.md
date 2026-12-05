@@ -170,6 +170,7 @@ erDiagram
         string id
         string groupId "optional group in the same record"
         bool localAsk "also requested directly in the session"
+        bool endState "tracks the end state of a referenced work item"
         int revision "advances when the requirement changes"
         string documentedBy "link to the written goal, or proposed change"
         string statement
@@ -270,6 +271,10 @@ outside source.
   user can add goal sources directly, too.
 - **Criteria can also come from a direct request in the session.** A local ask needs no source
   reference. It can also coexist with references to outside sources.
+- **A work item's end state is tracked separately.** An `endState` criterion must reference a
+  work-item source. Losing its last work-item reference clears the marker. The application API
+  warns when an active work item has no active end-state criterion. An unresolved end-state
+  criterion prevents completion like any other unresolved criterion.
 - **One obligation, one criterion.** When two anchors ask for the same thing, the criterion
   keeps both references. A referral alone is not a second ask. Removing or narrowing a source
   detaches only the affected references. If the requirement and its verification still apply

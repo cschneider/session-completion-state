@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
+import { recordWarnings } from "../.github/extensions/completion/api.mjs";
 import { servePanel } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { initial, summarize, transition } from "../.github/extensions/completion/core.mjs";
@@ -15,6 +16,49 @@ const apply = (r, input, actor = "agent") => transition(r, { reason: "Synthetic 
 const criterion = (id, rest = {}) => ({ op: "criterion", id, statement: `Verify ${id}`, check: "judgment", ...rest });
 const verdict = (id, rest = {}) => ({ op: "verdict", id, criterionRevision: 1, result: "met", evidence: "Probe passed", ...rest });
 const start = { count: 0, seen: [] };
+
+const workItem = (r, id) => apply(r, { op: "source", id, kind: "work-item", url: `https://example.test/${id}`, ask: "Confirm recovery" });
+
+test("end-state criteria need a work-item reference and cover only the work items they reference", () => {
+  let r = workItem(workItem(initial(), "issue"), "follow-up");
+  r = apply(r, { op: "source", id: "thread", kind: "conversation", url: "https://example.test/thread", ask: "Confirm recovery" });
+  const issueRef = { source: "issue", anchor: "status" };
+  const threadRef = { source: "thread", anchor: "message" };
+  assert.throws(() => apply(r, criterion("closed", { refs: [issueRef], endState: null })), /endState must be true or false/);
+  assert.throws(() => apply(r, criterion("closed", { refs: [threadRef], endState: true })), /must reference a work-item/);
+  r = apply(r, criterion("closed", { refs: [threadRef, issueRef] }));
+  assert.deepEqual(recordWarnings(r).map(warning => warning.match(/"([^"]+)"/)[1]), ["issue", "follow-up"]);
+  r = apply(r, criterion("closed", { endState: true }));
+  r = apply(r, criterion("closed"));
+  assert.equal(r.criteria[0].endState, true);
+  assert.match(recordWarnings(r).join("\n"), /"follow-up" has no end-state criterion/);
+  assert.doesNotMatch(recordWarnings(r).join("\n"), /"issue"/);
+  r = apply(r, { op: "remove-source", id: "follow-up" }, "user");
+  assert.deepEqual(recordWarnings(r), []);
+  assert.throws(() => apply(r, { op: "withdraw", id: "closed", anchor: "status" }), /give source and anchor/);
+  assert.throws(() => apply(r, { op: "withdraw", id: "closed", source: "issue" }), /give source and anchor/);
+  const retired = apply(r, { op: "retire", id: "closed" }, "user");
+  assert.match(recordWarnings(retired).join("\n"), /"issue" has no end-state criterion/);
+  r = apply(r, { op: "withdraw", id: "closed", source: "issue", anchor: "status" });
+  assert.equal(r.criteria[0].endState, false);
+  assert.match(recordWarnings(r).join("\n"), /"issue" has no end-state criterion/);
+});
+
+test("posting the answer leaves completion pending until closure; a new question reopens it", () => {
+  let r = workItem(initial(), "issue");
+  r = apply(r, criterion("posted", { refs: [{ source: "issue", anchor: "description" }] }));
+  r = apply(r, criterion("closed", { endState: true, refs: [{ source: "issue", anchor: "status" }] }));
+  r = apply(r, verdict("posted"));
+  r = apply(r, { op: "wait", id: "closed", next: { kind: "external", name: "Issue assignee", unblock: "Issue is closed." } });
+  assert.equal(summarize(r).headline, "waiting-on-others");
+  assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
+  r = apply(r, verdict("closed", { evidence: "Issue tracker shows closed." }));
+  r = apply(r, { op: "outcome", kind: "completed" });
+  r = apply(r, criterion("follow-up", { refs: [{ source: "issue", anchor: "comment-2" }] }));
+  assert.equal(r.outcome, null);
+  assert.equal(r.criteria[1].state, "met");
+  assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
+});
 
 test("customer request can advance the fix handoff while remediation waits", () => {
   let r = initial();
