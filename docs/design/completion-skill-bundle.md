@@ -91,10 +91,10 @@ and Desktop. The separate extension archive is no longer published.
 
 The repository is also a plugin marketplace (`.github/plugin/marketplace.json`), so Copilot
 installs it as `session-completion-state@session-completion-state` after
-`copilot plugin marketplace add cschneider/session-completion-state`. Direct installs from a path
-or repository still work, but Copilot reports them as deprecated. The marketplace entry points at
-`copilot-plugin/`, the committed build of the current release, not at the source tree. Release
-commits refresh it with `npm run package`, and CI fails if it differs from the build.
+`copilot plugin marketplace add cschneider/session-completion-state`. The stable plugin points at
+`copilot-plugin/` on `release`; `session-completion-state-next` uses `next`. The same branches
+expose the OpenChamber manifest at the root and its installable build in `harness/openchamber/`.
+`npm run package` refreshes both builds, and CI verifies the committed copies.
 
 **Migrating from the standalone extension.** Copilot identifies an extension by its folder name,
 and an extension in the user extensions directory silently hides a plugin extension with the same

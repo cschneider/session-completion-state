@@ -31,5 +31,7 @@ jobs:
         run: npm test
       - name: Build the Copilot and OpenChamber packages
         run: npm run package
-      - name: Check the committed Copilot plugin matches the build
-        run: git diff --exit-code -- copilot-plugin
+      - name: Check the committed Git packages match the build
+        run: |
+          git diff --exit-code -- package.json copilot-plugin harness/openchamber
+          test -z "$(git ls-files --others --exclude-standard -- copilot-plugin harness/openchamber)"
