@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
-import { recordWarnings } from "../.github/extensions/completion/api.mjs";
+import { recordWarnings, sessionApi, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { servePanel } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { initial, summarize, transition } from "../.github/extensions/completion/core.mjs";
@@ -18,6 +19,51 @@ const verdict = (id, rest = {}) => ({ op: "verdict", id, criterionRevision: 1, r
 const start = { count: 0, seen: [] };
 
 const workItem = (r, id) => apply(r, { op: "source", id, kind: "work-item", url: `https://example.test/${id}`, ask: "Confirm recovery" });
+
+test("an explicit session goal supersedes a legacy source ask without rewriting history", async () => {
+  const store = openStore(":memory:");
+  try {
+    const api = sessionApi(store);
+    const session = "ses_goal";
+    const update = (expectedRevision, command) => api.update(session,
+      { expectedRevision, reason: "Synthetic goal change", ...command }, "agent").record;
+    const source = { op: "source", id: "original", kind: "conversation", ask: "Verify the first export",
+      url: "https://example.test/thread" };
+    const original = update(0, source);
+    update(1, criterion("next-export", { local: true }));
+    const legacy = update(2, { op: "status", status: "Waiting for the next export" });
+
+    const panel = await readFile(new URL("../.github/extensions/completion/panel.js", import.meta.url), "utf8");
+    const inertElement = { addEventListener() {}, querySelector: () => inertElement };
+    const displayGoal = runInNewContext(`${panel}\nsessionGoal`, {
+      location: { hash: "" }, document: { getElementById: () => inertElement },
+      completionHost: { request: () => new Promise(() => {}) }, setInterval() {},
+    });
+    assert.equal(displayGoal(legacy), source.ask);
+    assert.equal(displayGoal({ ...legacy, sources: [] }), legacy.criteria[0].statement);
+    assert.equal(store.view(session).goal, null);
+    const { properties } = TOOL_SPECS.find(tool => tool.name === "completion_update").parameters;
+    assert.ok(properties.op.enum.includes("goal"));
+    assert.equal(properties.goal.type, "string");
+
+    assert.throws(() => update(legacy.revision, { ...source, ask: "Different ask" }), /already exists/);
+    assert.throws(() => update(legacy.revision, { op: "goal", goal: " " }), /Invalid goal/);
+    const changed = update(legacy.revision, { op: "goal", goal: " Verify the next export " });
+    assert.deepEqual(changed, { ...legacy, revision: legacy.revision + 1, goal: "Verify the next export" });
+    assert.equal(displayGoal(api.read(session).record), "Verify the next export");
+    assert.equal(store.view(session).goal, changed.goal);
+    assert.throws(() => update(legacy.revision, { op: "goal", goal: "Stale goal" }), /Record changed/);
+
+    const changedAgain = update(changed.revision, { op: "goal", goal: "Verify the weekly export" });
+    assert.equal(displayGoal(changedAgain), "Verify the weekly export");
+    const history = store.history(session);
+    assert.deepEqual(history[0].record, original);
+    assert.deepEqual(history.slice(-2).map(event => [event.operation, event.record.goal]),
+      [["goal", "Verify the next export"], ["goal", "Verify the weekly export"]]);
+  } finally {
+    store.close();
+  }
+});
 
 test("end-state criteria need a work-item reference and cover only the work items they reference", () => {
   let r = workItem(workItem(initial(), "issue"), "follow-up");

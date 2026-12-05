@@ -290,6 +290,7 @@ function renderCriteria(record, summary, open) {
 }
 
 function sessionGoal(record) {
+  if (record.goal) return record.goal;
   const sources = record.sources.filter(source => !source.removed);
   const initiatingAsk = sources.find(source => source.role === "initiating")?.ask?.trim();
   const sourceAsk = initiatingAsk || (sources.length === 1 ? sources[0].ask?.trim() : "");
