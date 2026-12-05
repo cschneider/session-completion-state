@@ -24,6 +24,8 @@ Each release ships three things built from one source tree and one version:
 | Record contract | The fields, enumerations and transitions the skill relies on | `api.mjs` tool specifications and [architecture.md](../architecture.md) |
 | Harness adapters | Persistence, validation, the panel, and per-turn context | `.github/extensions/completion/`, `opencode/`, `openchamber/` |
 
+Each harness installs the adapter and the skill from one artifact; see [Packaging](#packaging).
+
 The skill is generic. It names no organization, provider, or harness tool. Domain skills add
 their own checks, such as what evidence proves a deployment landed, by stating them as criteria;
 they do not define another record format.
@@ -60,26 +62,39 @@ The skill states these rules, with one neutral worked example:
 ### Packaging
 
 `npm run package` copies `skills/completion-criteria/` byte-for-byte into each artifact and writes
-the same `version.json`:
+the same `version.json`. Each harness gets one artifact that installs the extension and the skill
+together:
 
 ```text
 dist/
-├── openchamber-extension/          # one ZIP: extension, OpenCode plugin, skill
+├── openchamber-extension/          # OpenChamber: extension, OpenCode plugin, skill
 │   ├── package.json                # openchamber.contributes.skills = "skills"
 │   ├── plugin/  panel/  service/
 │   └── skills/completion-criteria/
-├── copilot/completion/             # Copilot extension (tools, canvas, hooks)
-└── copilot-plugin/                 # Copilot Agent Plugin carrying the skill
-    ├── plugin.json
+└── copilot-plugin/                 # Copilot: extension and skill
+    ├── plugin.json                 # "extensions": "extensions/", "skills": "skills/"
+    ├── extensions/completion/
     └── skills/completion-criteria/
 ```
 
-OpenChamber installs extension and skill together through `contributes.skills`. Copilot loads
-extensions and skills through different mechanisms, so the release ships the extension and an
-Agent Plugin with the skill as two artifacts of one release; installers must install both from the
-same release. If Copilot can load an extension from inside a plugin, the two artifacts merge into
-`copilot-plugin/com.github.copilot/extensions/completion/`; verify this in Copilot CLI and
-Desktop before relying on it.
+OpenChamber installs extension and skill together through `contributes.skills`. Copilot installs
+both from the plugin: a plugin whose `plugin.json` declares `"extensions": "extensions/"` and
+`"skills": "skills/"` loads its extension and registers its skill in one install, in Copilot CLI
+and Desktop. The separate extension archive is no longer published.
+
+The repository is also a plugin marketplace (`.github/plugin/marketplace.json`), so Copilot
+installs it as `session-completion-state@session-completion-state` after
+`copilot plugin marketplace add cschneider/session-completion-state`. Direct installs from a path
+or repository still work, but Copilot reports them as deprecated. The marketplace entry points at
+the built plugin of a tagged release, not at the source tree.
+
+**Migrating from the standalone extension.** An extension in the user extensions directory and the
+same extension in a plugin load side by side, and both register `completion_read` and
+`completion_update`. The plugin's extension therefore checks at startup for
+`~/.copilot/extensions/completion` (or `$COPILOT_HOME/extensions/completion`). If it finds a
+standalone copy of this project, identified by its `version.json`, it registers no tools or
+canvas and reports through `completion_read`'s setup warning that the standalone copy must be
+removed. The release notes give the removal command. The store is shared, so no records move.
 
 `SHA256SUMS` covers every archive. A test asserts that every packaged copy of the skill is
 identical to `skills/completion-criteria/`.
@@ -89,7 +104,10 @@ identical to `skills/completion-criteria/`.
 `test/fixtures/parity/` holds a neutral, multi-finding request and the expected criteria shape:
 which findings must be separate criteria, which have verdicts, and which remain open with a named
 missing piece of evidence. A release candidate is smoke-tested in Copilot and OpenChamber with that
-fixture; both records must have the same criteria, checks, verdict states and next actors.
+fixture; both records must have the same criteria, checks, verdict states and next actors. The
+Copilot smoke test installs the plugin through the marketplace in a clean profile and confirms
+that the tools, the canvas and the skill are available after one install, and that a standalone
+copy suppresses the plugin's tools with the setup warning.
 
 ## Out of scope
 
