@@ -1,0 +1,8 @@
+{
+  "name": "session-completion-state",
+  "description": "Keep an AI session's goal explicit: what was asked, what must be true to be done, who acts next, and how the work ended.",
+  "version": "0.3.0",
+  "license": "Apache-2.0",
+  "extensions": "extensions/",
+  "skills": "skills/"
+}

@@ -1,6 +1,6 @@
 # Bundled completion skill
 
-**Status:** Proposed. Phases 1 and 2 in [architecture.md](../architecture.md) are implemented;
+**Status:** Implemented. Phases 1 and 2 in [architecture.md](../architecture.md) are implemented;
 this design adds a skill that ships with every adapter.
 
 ## Problem
@@ -56,8 +56,8 @@ The skill states these rules, with one neutral worked example:
 - **Version check:** each adapter reads `version.json` beside the skill. If the skill is missing or
   its version differs from the adapter's, `completion_read` returns a setup warning and the
   adapter keeps working with its built-in guidance.
-- **Optional warnings** (non-blocking) in `completion_read`: a record with criteria but no source;
-  a criterion waiting on someone without an `unblock` condition.
+- **Optional warnings** (non-blocking) in `completion_read`: a record with criteria but no source.
+  A criterion waiting on someone already requires an `unblock` condition when it is written.
 
 ### Packaging
 
@@ -73,7 +73,7 @@ dist/
 │   └── skills/completion-criteria/
 └── copilot-plugin/                 # Copilot: extension and skill
     ├── plugin.json                 # "extensions": "extensions/", "skills": "skills/"
-    ├── extensions/completion/
+    ├── extensions/session-completion-state/
     └── skills/completion-criteria/
 ```
 
@@ -93,11 +93,13 @@ The repository is also a plugin marketplace (`.github/plugin/marketplace.json`),
 installs it as `session-completion-state@session-completion-state` after
 `copilot plugin marketplace add cschneider/session-completion-state`. Direct installs from a path
 or repository still work, but Copilot reports them as deprecated. The marketplace entry points at
-the built plugin of a tagged release, not at the source tree.
+`copilot-plugin/`, the committed build of the current release, not at the source tree. Release
+commits refresh it with `npm run package`, and CI fails if it differs from the build.
 
-**Migrating from the standalone extension.** An extension in the user extensions directory and the
-same extension in a plugin load side by side, and both register `completion_read` and
-`completion_update`. The plugin's extension therefore checks at startup for
+**Migrating from the standalone extension.** Copilot identifies an extension by its folder name,
+and an extension in the user extensions directory silently hides a plugin extension with the same
+name. The plugin's extension folder is therefore `session-completion-state`, not `completion`, so
+both load side by side, and both would register `completion_read` and `completion_update`. The plugin's extension therefore checks at startup for
 `~/.copilot/extensions/completion` (or `$COPILOT_HOME/extensions/completion`). If it finds a
 standalone copy of this project, identified by its `version.json`, it registers no tools or
 canvas and logs a session warning naming the directory to remove; the standalone copy keeps

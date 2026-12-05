@@ -1,4 +1,9 @@
-import { requireThat, summarize } from "./core.mjs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ACTORS, CHECKS, OUTCOMES, RESULTS, SOURCE_KINDS, requireThat, summarize } from "./core.mjs";
+
+export const SKILL = "completion-criteria";
+export const SKILL_LINE = `Follow the \`${SKILL}\` skill when you create or update completion criteria.`;
 
 const object = { type: "object" };
 const string = { type: "string" };
@@ -20,19 +25,47 @@ export const TOOL_SPECS = [
     description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with identity, a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
-      id: string, title: string, summary: string, status: string, kind: string, ask: string, url: string,
-      referredBy: string, group: { type: ["string", "null"] }, statement: string, check: string,
+      id: string, title: string, summary: string, status: string,
+      kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
+      ask: string, url: string,
+      referredBy: string, group: { type: ["string", "null"] }, statement: string, check: { ...string, enum: CHECKS },
       refs: { type: "array", items: reference }, target: reference, proposed: { type: "boolean" },
       local: { type: "boolean" }, material: { type: "boolean" }, identity: nullableString, dueAt: nullableString,
       namespace: string, value: nullableString,
       next: { ...object, required: ["kind"], additionalProperties: false, properties: {
-        kind: { ...string, enum: ["agent", "user", "external"] }, name: string, unblock: string, handoff: string,
+        kind: { ...string, enum: ACTORS }, name: string, unblock: string, handoff: string,
       } },
-      criterionRevision: { type: "integer", minimum: 1 }, result: string, evidence: string,
+      criterionRevision: { type: "integer", minimum: 1 }, result: { ...string, enum: RESULTS }, evidence: string,
       source: string, anchor: string, replacements: strings,
     } },
   },
 ];
+
+/**
+ * Checks the bundled skill beside the adapter. A development checkout has no version file; then only
+ * the skill's presence is checked.
+ */
+export function skillWarning(skillDirectory, adapterVersion) {
+  if (!skillDirectory || !existsSync(join(skillDirectory, "SKILL.md"))) {
+    return `The ${SKILL} skill is not installed. Reinstall Session Completion State so the skill and the tools come from one release.`;
+  }
+  if (!adapterVersion) return null;
+  let skillVersion = null;
+  try {
+    skillVersion = JSON.parse(readFileSync(join(skillDirectory, "version.json"), "utf8")).version ?? null;
+  } catch { /* Reported below. */ }
+  return skillVersion === adapterVersion ? null
+    : `The ${SKILL} skill (${skillVersion ?? "unknown version"}) does not match the tools (${adapterVersion}). Reinstall Session Completion State from one release.`;
+}
+
+/** Non-blocking advice about a record's shape. */
+export function recordWarnings(record) {
+  const warnings = [];
+  if (record?.criteria.length && !record.sources.some(s => !s.removed)) {
+    warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
+  }
+  return warnings;
+}
 
 /** Text that keeps a record's guidance in front of the model on every turn. */
 export function guidanceText(record) {
@@ -44,17 +77,18 @@ export function guidanceText(record) {
 }
 
 /** The session-facing application API shared by every harness adapter. */
-export function sessionApi(store) {
+export function sessionApi(store, { setupWarning = null } = {}) {
+  const warnings = record => [...(setupWarning ? [setupWarning] : []), ...recordWarnings(record)];
   function read(session) {
     const record = store.read(session);
-    return record ? { record, summary: summarize(record), guidance: guidanceText(record) }
-      : { record: null, summary: null, guidance: null };
+    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) }
+      : { record: null, summary: null, guidance: null, warnings: warnings(null) };
   }
   function update(session, input, actor) {
     if (actor === "agent") requireThat(AGENT_OPERATIONS.includes(input?.op), "This operation is not available to the agent.");
     requireThat(input && typeof input === "object", "Expected a command.");
     const record = store.apply(session, input.expectedRevision, input, actor);
-    return { record, summary: summarize(record), guidance: guidanceText(record) };
+    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) };
   }
   return { read, update, history: session => store.history(session).map(({ record, ...event }) => event) };
 }

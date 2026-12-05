@@ -1,0 +1,12 @@
+{
+  "name": "session-completion-state",
+  "description": "Session Completion State for GitHub Copilot: completion records, the Completion panel and the completion-criteria skill.",
+  "owner": { "name": "Christian Schneider" },
+  "plugins": [
+    {
+      "name": "session-completion-state",
+      "description": "Keep a session's goal explicit: what was asked, what must be true to be done, who acts next, and how the work ended.",
+      "source": "./copilot-plugin"
+    }
+  ]
+}

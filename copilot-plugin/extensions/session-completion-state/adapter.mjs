@@ -1,0 +1,68 @@
+import { requireThat } from "./core.mjs";
+import { guidanceText, sessionApi, SKILL_LINE, TOOL_SPECS } from "./api.mjs";
+import { stopPolicy } from "./stop.mjs";
+
+export function adapter(store, sessionId, notify, { setupWarning = null } = {}) {
+  const api = sessionApi(store, { setupWarning });
+  function verify(id) {
+    requireThat(id && id === sessionId(), "The request does not belong to this session.", "session");
+    return id;
+  }
+  const snapshot = id => api.read(verify(id));
+  function update(id, input, actor) {
+    const result = api.update(verify(id), input, actor);
+    report(id, "active");
+    return result;
+  }
+  // Only sessions that keep a record are reported, so consumers' change feeds stay about records.
+  function report(id, state) {
+    try {
+      if (store.read(verify(id))) store.reportSession(id, "copilot", state);
+    } catch (error) {
+      process.emitWarning(error instanceof Error ? error : String(error));
+    }
+  }
+  function context(id, always) {
+    if (!id || id !== sessionId()) return undefined;
+    report(id, "active");
+    const record = store.read(id);
+    if (!record && !always) return undefined;
+    return { additionalContext: [SKILL_LINE, guidanceText(record)].filter(Boolean).join("\n") };
+  }
+  let run = { count: 0, seen: [] };
+  const [readSpec, updateSpec] = TOOL_SPECS;
+  const tool = (spec, handler) => ({ ...spec, handler: (args, invocation) => handler(invocation.sessionId, args) });
+  return {
+    snapshot, update, report,
+    capabilities: { continuation: true, live: true },
+    history: id => api.history(verify(id)),
+    subscribe: (id, listener) => store.subscribe((session, revision) => {
+      if (session === verify(id)) listener(revision);
+    }),
+    tools: [
+      tool(readSpec, id => snapshot(id)),
+      tool(updateSpec, (id, input) => update(id, input, "agent")),
+    ],
+    hooks: {
+      onSessionStart: input => context(input.sessionId, true),
+      onUserPromptSubmitted: input => context(input.sessionId, false),
+      onAgentStop(input) {
+        if (!input.stopHookActive) run = { count: 0, seen: [] };
+        try {
+          const result = stopPolicy(snapshot(input.sessionId).record, run);
+          if (result.kind === "block") {
+            run.count++;
+            run.seen.push(result.fingerprint);
+            return { decision: "block", reason: result.reason };
+          }
+          if (result.kind === "limit" || result.kind === "stalled") {
+            notify(result.kind === "limit" ? "Completion continuation reached its limit." : "Completion continuation stopped without progress.");
+          }
+        } catch {
+          notify("Completion could not read the record. Automatic continuation stopped.");
+        }
+        return undefined;
+      },
+    },
+  };
+}

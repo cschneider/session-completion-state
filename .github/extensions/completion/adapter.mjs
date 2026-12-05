@@ -1,27 +1,33 @@
 import { requireThat } from "./core.mjs";
-import { guidanceText, sessionApi, TOOL_SPECS } from "./api.mjs";
+import { guidanceText, sessionApi, SKILL_LINE, TOOL_SPECS } from "./api.mjs";
 import { stopPolicy } from "./stop.mjs";
 
-export function adapter(store, sessionId, notify) {
-  const api = sessionApi(store);
+export function adapter(store, sessionId, notify, { setupWarning = null } = {}) {
+  const api = sessionApi(store, { setupWarning });
   function verify(id) {
     requireThat(id && id === sessionId(), "The request does not belong to this session.", "session");
     return id;
   }
   const snapshot = id => api.read(verify(id));
-  const update = (id, input, actor) => api.update(verify(id), input, actor);
+  function update(id, input, actor) {
+    const result = api.update(verify(id), input, actor);
+    report(id, "active");
+    return result;
+  }
+  // Only sessions that keep a record are reported, so consumers' change feeds stay about records.
   function report(id, state) {
     try {
-      store.reportSession(verify(id), "copilot", state);
+      if (store.read(verify(id))) store.reportSession(id, "copilot", state);
     } catch (error) {
       process.emitWarning(error instanceof Error ? error : String(error));
     }
   }
-  function context(id) {
+  function context(id, always) {
     if (!id || id !== sessionId()) return undefined;
     report(id, "active");
-    const text = guidanceText(store.read(id));
-    return text ? { additionalContext: text } : undefined;
+    const record = store.read(id);
+    if (!record && !always) return undefined;
+    return { additionalContext: [SKILL_LINE, guidanceText(record)].filter(Boolean).join("\n") };
   }
   let run = { count: 0, seen: [] };
   const [readSpec, updateSpec] = TOOL_SPECS;
@@ -38,8 +44,8 @@ export function adapter(store, sessionId, notify) {
       tool(updateSpec, (id, input) => update(id, input, "agent")),
     ],
     hooks: {
-      onSessionStart: input => context(input.sessionId),
-      onUserPromptSubmitted: input => context(input.sessionId),
+      onSessionStart: input => context(input.sessionId, true),
+      onUserPromptSubmitted: input => context(input.sessionId, false),
       onAgentStop(input) {
         if (!input.stopHookActive) run = { count: 0, seen: [] };
         try {

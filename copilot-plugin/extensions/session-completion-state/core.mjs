@@ -1,0 +1,376 @@
+export class CompletionError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function requireThat(condition, message, code = "invalid") {
+  if (!condition) throw new CompletionError(code, message);
+}
+
+export const initial = () => ({
+  revision: 0, status: "", outcome: null, automatic: false, groups: [], sources: [], criteria: [],
+});
+
+export const SOURCE_KINDS = ["conversation", "work-item", "document"];
+export const CHECKS = ["judgment", "manual"];
+export const ACTORS = ["agent", "user", "external"];
+export const RESULTS = ["met", "waived"];
+export const OUTCOMES = ["completed", "abandoned", "not-ours"];
+
+function oneOf(values, value, field) {
+  requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
+}
+
+export const active = c => c.state !== "retired";
+export const unresolved = c => active(c) && (c.recheck || ["open", "blocked"].includes(c.state));
+export const eligible = criteria => criteria.some(active) && !criteria.some(unresolved);
+const clock = now => (now === undefined ? Date.now() : Date.parse(now));
+// A passed deadline makes an unresolved criterion actionable by the agent; it never settles it.
+export const overdue = (c, now) => unresolved(c) && Boolean(c.dueAt) && Date.parse(c.dueAt) <= clock(now);
+export const nextKind = (c, now) => (overdue(c, now) ? "agent" : c.next.kind);
+
+export function summarize(record, now) {
+  const pending = record.criteria.filter(unresolved);
+  const kinds = new Set(pending.map(c => nextKind(c, now)));
+  const headline = record.outcome?.kind ?? (kinds.has("user") ? "needs-user"
+    : !pending.length || kinds.has("agent") ? "needs-agent" : "waiting-on-others");
+  return {
+    headline,
+    ready: eligible(record.criteria),
+    overdue: pending.filter(c => overdue(c, now)).map(c => c.id),
+    groups: record.groups.map(g => ({ ...g, labels: g.labels ?? [],
+      complete: eligible(record.criteria.filter(c => c.group === g.id)) })),
+  };
+}
+
+/** The consumer-facing view of one record; derived on every read, never stored. */
+export function view(record, { session, harness = null, sessionState = null, updatedAt = null } = {}, now) {
+  const summary = summarize(record, now);
+  const pending = record.criteria.filter(unresolved);
+  return {
+    session, harness, sessionState, updatedAt, revision: record.revision, status: record.status,
+    outcome: record.outcome, headline: summary.headline, ready: summary.ready,
+    orphaned: sessionState === "archived" && !record.outcome && pending.length > 0,
+    labels: record.labels ?? [], guidance: record.guidance ?? null,
+    nextActors: pending.map(c => ({ criterion: c.id, group: c.group, kind: nextKind(c, now), name: c.next.name,
+      since: c.next.since, unblock: c.next.unblock, dueAt: c.dueAt ?? null, overdue: overdue(c, now) })),
+    overdue: summary.overdue,
+    groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
+      complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
+    sources: record.sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, identity: s.identity ?? null,
+      role: s.role, removed: s.removed })),
+  };
+}
+
+/** Normalizes a source URL for lookup: lower-case host, no default port, fragment or trailing slash. */
+export function normalizeUrl(value) {
+  const url = new URL(value);
+  url.hash = "";
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+  return url.href;
+}
+
+function text(value, field, max = 2000) {
+  requireThat(typeof value === "string" && value.trim().length > 0 && value.length <= max, `Invalid ${field}.`);
+  return value.trim();
+}
+
+function id(value) {
+  requireThat(typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(value), "Invalid identifier.");
+  return value;
+}
+
+function list(value, name) {
+  requireThat(Array.isArray(value) && value.length <= 100, `Invalid ${name}.`);
+  return value;
+}
+
+function role(actor) {
+  if (actor === "agent" || actor === "user") return { kind: actor };
+  const consumer = typeof actor === "string" ? /^consumer:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/.exec(actor) : null;
+  requireThat(consumer, "Invalid actor.");
+  return { kind: "consumer", name: consumer[1] };
+}
+
+function time(value, field) {
+  requireThat(typeof value === "string" && Number.isFinite(Date.parse(value)), `Invalid ${field}.`);
+  return new Date(Date.parse(value)).toISOString();
+}
+
+// Guidance names locally installed instructions, such as a skill; it is never free text.
+function guidanceRef(value) {
+  requireThat(typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9:._/-]{0,199}$/.test(value) && !value.includes(".."),
+    "Guidance must reference installed instructions, such as skill:name.");
+  return value;
+}
+
+function setLabel(labels, namespace, key, value) {
+  const result = labels.filter(label => label.namespace !== namespace || label.id !== key);
+  if (value !== null) result.push({ namespace, id: key, value: text(value, "label value", 500) });
+  requireThat(result.length <= 100, "Too many labels.");
+  return result;
+}
+
+function addSource(record, input) {
+  const key = id(input.id);
+  requireThat(!record.sources.some(s => s.id === key), "Source identifier already exists.");
+  oneOf(SOURCE_KINDS, input.kind, "source kind");
+  const url = link(input.url);
+  requireThat(!record.sources.some(s => s.url === url), "Source already exists or was removed.");
+  if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
+  record.sources.push({ id: key, kind: input.kind, url, ask: text(input.ask, "source ask"),
+    identity: input.identity ? text(input.identity, "source identity", 500) : null,
+    role: record.sources.length ? "added" : "initiating", referredBy: input.referredBy ?? null,
+    include: [], exclude: [], scopeNote: "", removed: false });
+}
+
+export function safeLink(value) {
+  try {
+    const url = new URL(value);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function link(value) {
+  const url = safeLink(text(value, "link"));
+  requireThat(url, "Links must use HTTP or HTTPS without credentials.");
+  return url;
+}
+
+function one(items, key) {
+  const item = items.find(row => row.id === id(key));
+  requireThat(item, `Unknown identifier: ${key}.`);
+  return item;
+}
+
+function next(value, previous, now) {
+  oneOf(ACTORS, value?.kind, "next actor kind");
+  const name = value.kind === "external" ? text(value.name, "external actor", 160) : null;
+  return {
+    kind: value.kind, name,
+    unblock: value.kind === "agent" ? null : text(value.unblock, "unblock condition"),
+    handoff: value.handoff ? link(value.handoff) : null,
+    since: previous?.kind === value.kind && previous.name === name ? previous.since : now,
+  };
+}
+
+function refs(value, sources) {
+  const result = list(value, "source references").map(r => {
+    const source = one(sources, r?.source);
+    requireThat(!source.removed, "Cannot reference a removed source.");
+    const anchor = text(r.anchor, "anchor");
+    requireThat(!source.include.length || source.include.includes(anchor), "Anchor is outside the source scope.");
+    requireThat(!source.exclude.includes(anchor), "Anchor is excluded from the source scope.");
+    return { source: source.id, anchor, revision: r.revision ? text(r.revision, "source revision") : null };
+  });
+  requireThat(new Set(result.map(r => JSON.stringify([r.source, r.anchor]))).size === result.length, "Duplicate source reference.");
+  return result;
+}
+
+function detach(record, source, keep) {
+  for (const criterion of record.criteria.filter(active)) {
+    const remaining = criterion.refs.filter(r => r.source !== source || keep(r));
+    if (remaining.length === criterion.refs.length) continue;
+    criterion.refs = remaining;
+    if (!remaining.length && !criterion.local) {
+      criterion.state = "retired";
+      criterion.recheck = false;
+    }
+  }
+}
+
+export function transition(previous, input, actor, now) {
+  requireThat(input && typeof input === "object", "Expected a command.");
+  const who = role(actor);
+  const record = structuredClone(previous);
+  const { op } = input;
+  const reason = text(input.reason, "change reason");
+  const user = who.kind === "user";
+  requireThat(who.kind !== "consumer" || ["seed", "label"].includes(op),
+    "A consumer can only seed a record and set its own labels.");
+  switch (op) {
+    case "seed": {
+      requireThat(who.kind === "consumer", "Only a consumer can seed a record.");
+      const namespace = who.name;
+      record.namespaces ??= {};
+      record.namespaces[namespace] = { writable: input.writable === undefined
+        ? record.namespaces[namespace]?.writable ?? [] : [...new Set(list(input.writable, "writable keys").map(id))].sort() };
+      if (input.labels !== undefined) {
+        requireThat(input.labels && typeof input.labels === "object" && !Array.isArray(input.labels), "Invalid labels.");
+        for (const [key, value] of Object.entries(input.labels)) {
+          record.labels = setLabel(record.labels ?? [], namespace, id(key), value);
+        }
+      }
+      if (input.guidance !== undefined) {
+        requireThat(!record.guidance || record.guidance.consumer === namespace, "Another consumer set this record's guidance.");
+        record.guidance = input.guidance === null ? null : { consumer: namespace, ref: guidanceRef(input.guidance) };
+      }
+      // The initiating source is set only once; a session that already recorded sources keeps them.
+      if (input.source !== undefined && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
+      break;
+    }
+    case "status":
+      record.status = text(input.status, "status");
+      break;
+    case "automatic":
+      requireThat(user && typeof input.enabled === "boolean", "Only the user can change continuation.");
+      record.automatic = input.enabled;
+      break;
+    case "group": {
+      const key = id(input.id);
+      const group = { id: key, title: text(input.title, "group title", 160),
+        summary: input.summary ? text(input.summary, "group summary") : "" };
+      const index = record.groups.findIndex(g => g.id === key);
+      if (index < 0) record.groups.push(group);
+      else record.groups[index] = group;
+      break;
+    }
+    case "source":
+      addSource(record, input);
+      break;
+    case "identity": {
+      const source = one(record.sources, input.id);
+      requireThat(!source.removed, "Source was removed.");
+      source.identity = input.identity === null ? null : text(input.identity, "source identity", 500);
+      break;
+    }
+    case "scope":
+    case "remove-source": {
+      requireThat(user, "Only the user can set scope or remove sources.");
+      const source = one(record.sources, input.id);
+      requireThat(!source.removed, "Source was removed.");
+      if (op === "scope") {
+        source.include = list(input.include, "include").map(x => text(x, "included anchor"));
+        source.exclude = list(input.exclude, "exclude").map(x => text(x, "excluded anchor"));
+        source.scopeNote = text(input.note, "scope note");
+      } else source.removed = true;
+      detach(record, source.id, r => !source.removed && (!source.include.length || source.include.includes(r.anchor))
+        && !source.exclude.includes(r.anchor));
+      break;
+    }
+    case "label": {
+      const namespace = id(input.namespace);
+      const key = id(input.id);
+      const writable = record.namespaces?.[namespace]?.writable ?? [];
+      requireThat(user || (who.kind === "consumer" && who.name === namespace) || (who.kind === "agent" && writable.includes(key)),
+        "This label is not writable by this actor.");
+      const target = input.group ? one(record.groups, input.group) : record;
+      target.labels = setLabel(target.labels ?? [], namespace, key, input.value === null ? null : input.value);
+      break;
+    }
+    case "criterion": {
+      const key = id(input.id);
+      const old = record.criteria.find(c => c.id === key);
+      requireThat(!old || (active(old) && (user || !old.protected)), "Criterion is retired or protected by a user decision.");
+      const statement = text(input.statement, "criterion statement");
+      oneOf(CHECKS, input.check, "check");
+      const group = input.group === undefined ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
+      const references = refs(input.refs ?? old?.refs ?? [], record.sources);
+      const local = input.local ?? old?.local ?? !references.length;
+      requireThat(typeof local === "boolean" && (local || references.length), "Criterion requires a source or local ask.");
+      requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
+      const material = Boolean(old && (input.material || statement !== old.statement || input.check !== old.check));
+      const state = material ? "open" : old?.state ?? "open";
+      const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
+      const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
+      const dueAt = input.dueAt === undefined ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
+      const current = { ...old, id: key, group, statement, check: input.check, refs: references, local,
+        revision: (old?.revision ?? 0) + (!old || material ? 1 : 0), state,
+        recheck: material || (old?.recheck ?? false), next: assignment, dueAt,
+        protected: user || (old?.protected ?? false), verdict: material ? null : old?.verdict ?? null };
+      if (old) record.criteria[record.criteria.indexOf(old)] = current;
+      else record.criteria.push(current);
+      if ((!old || material) && record.outcome?.actor === "agent") record.outcome = null;
+      break;
+    }
+    case "wait":
+    case "recheck":
+    case "withdraw":
+    case "retire":
+    case "verdict": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion), "Criterion is retired.");
+      requireThat(user || (!criterion.protected || op === "wait" || op === "verdict") &&
+        criterion.verdict?.actor !== "user", "Criterion is protected by a user decision.");
+      if (op === "wait") {
+        requireThat(unresolved(criterion), "Only unresolved criteria can wait.");
+        criterion.next = next(input.next, criterion.next, now);
+        criterion.state = criterion.next.kind === "agent" ? "open" : "blocked";
+      } else if (op === "recheck") {
+        criterion.revision++;
+        criterion.state = "open";
+        criterion.recheck = true;
+        criterion.verdict = null;
+        criterion.next = next(criterion.check === "manual" ? { kind: "user", unblock: "Recheck the evidence and record a manual decision." }
+          : { kind: "agent" }, criterion.next, now);
+      } else if (op === "withdraw") {
+        const source = one(record.sources, input.source);
+        const anchor = text(input.anchor, "withdrawn anchor");
+        const remaining = criterion.refs.filter(r => r.source !== source.id || r.anchor !== anchor);
+        requireThat(remaining.length < criterion.refs.length, "No matching source reference.");
+        criterion.refs = remaining;
+        if (!remaining.length && !criterion.local) {
+          criterion.state = "retired";
+          criterion.recheck = false;
+        }
+      } else if (op === "retire") {
+        const replacements = list(input.replacements ?? [], "replacements").map(key => one(record.criteria, key));
+        requireThat(user || !criterion.refs.length || replacements.length, "Withdraw supporting source references or name replacement criteria.");
+        requireThat(replacements.every(c => c.id !== criterion.id && active(c)), "Invalid replacement criterion.");
+        requireThat(user || criterion.refs.every(ref => replacements.some(c => c.refs.some(r =>
+          r.source === ref.source && r.anchor === ref.anchor))), "Replacement criteria must preserve supporting references.");
+        criterion.replacements = replacements.map(c => c.id);
+        criterion.state = "retired";
+        criterion.recheck = false;
+      } else {
+        requireThat(input.criterionRevision === criterion.revision, "Evidence is for an obsolete criterion revision.", "stale");
+        oneOf(RESULTS, input.result, "verdict result");
+        requireThat(user || (input.result !== "waived" && criterion.check !== "manual"), "This verdict requires a user decision.");
+        criterion.verdict = { result: input.result, evidence: text(input.evidence, "evidence"),
+          url: input.url ? link(input.url) : null, actor, criterionRevision: criterion.revision, at: now };
+        criterion.state = input.result;
+        criterion.recheck = false;
+        if (user) criterion.protected = true;
+      }
+      break;
+    }
+    case "move": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion) && (user || !criterion.protected), "Criterion is retired or protected.");
+      const target = refs([input.target], record.sources)[0];
+      requireThat(user || !input.fromSource, "Only the user can replace an existing source reference.");
+      if (input.fromSource) requireThat(criterion.refs.some(r => r.source === input.fromSource &&
+        r.anchor === input.fromAnchor), "No matching source reference to move.");
+      if (input.proposed) {
+        criterion.proposedMove = { target, url: link(input.url) };
+      } else {
+        criterion.documentedBy = link(input.url);
+        criterion.refs = [...criterion.refs.filter(r =>
+          (r.source !== target.source || r.anchor !== target.anchor) &&
+          (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target];
+        if (!input.fromSource) criterion.local = false;
+        delete criterion.proposedMove;
+      }
+      break;
+    }
+    case "outcome":
+      requireThat(record.outcome === null, "Reopen the record before replacing its outcome.");
+      oneOf(OUTCOMES, input.kind, "outcome kind");
+      requireThat(input.kind !== "completed" || eligible(record.criteria), "Unresolved criteria prevent completion.");
+      record.outcome = { kind: input.kind, reason, actor, at: now };
+      break;
+    case "reopen":
+      requireThat(record.outcome && (user || record.outcome.actor !== "user"), "No outcome the agent can reopen.");
+      record.outcome = null;
+      break;
+    default:
+      throw new CompletionError("invalid", "Unknown operation.");
+  }
+  if (record.outcome?.kind === "completed" && !eligible(record.criteria)) record.outcome = null;
+  if (JSON.stringify(record) !== JSON.stringify(previous)) record.revision++;
+  return record;
+}
