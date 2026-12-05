@@ -93,8 +93,8 @@ same extension in a plugin load side by side, and both register `completion_read
 `completion_update`. The plugin's extension therefore checks at startup for
 `~/.copilot/extensions/completion` (or `$COPILOT_HOME/extensions/completion`). If it finds a
 standalone copy of this project, identified by its `version.json`, it registers no tools or
-canvas and reports through `completion_read`'s setup warning that the standalone copy must be
-removed. The release notes give the removal command. The store is shared, so no records move.
+canvas and logs a session warning naming the directory to remove; the standalone copy keeps
+serving the tools until then. The release notes give the removal command. The store is shared, so no records move.
 
 `SHA256SUMS` covers every archive. A test asserts that every packaged copy of the skill is
 identical to `skills/completion-criteria/`.
@@ -107,7 +107,7 @@ missing piece of evidence. A release candidate is smoke-tested in Copilot and Op
 fixture; both records must have the same criteria, checks, verdict states and next actors. The
 Copilot smoke test installs the plugin through the marketplace in a clean profile and confirms
 that the tools, the canvas and the skill are available after one install, and that a standalone
-copy suppresses the plugin's tools with the setup warning.
+copy suppresses the plugin's tools and logs the warning.
 
 ## Out of scope
 
