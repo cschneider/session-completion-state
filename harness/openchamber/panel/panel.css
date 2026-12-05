@@ -19,6 +19,10 @@ h2, p { margin: 0 0 6px; overflow-wrap: anywhere; }
 small, label { color: var(--muted); }
 #overview, details, dialog { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
 #overview { margin: 10px 0 14px; padding: 14px; }
+.session-goal { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
+.session-goal h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.session-goal p { margin: 0; }
+.session-goal .muted { color: var(--muted); }
 details { margin: 8px 0; }
 summary { cursor: pointer; justify-content: flex-start; padding: 10px; font-weight: 600; }
 summary::before { content: "+"; color: var(--muted); }
@@ -36,6 +40,9 @@ details > div { padding: 9px 12px; border-top: 1px solid var(--border); overflow
 .criterion-header button { display: flex; align-items: center; border: 1px solid transparent; background: none; }
 .criterion-header svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .criterion-toggle { flex: 1; min-width: 0; gap: 5px; padding: 3px 2px; text-align: start; font-weight: 600; }
+.criterion-header .has-preview { display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 2px; }
+.has-preview svg { align-self: start; margin-block-start: calc((1.5em - 14px) / 2); }
+.criterion-preview { grid-column: 2; color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .criterion-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .expanded .criterion-title { white-space: normal; overflow-wrap: anywhere; }
 .expanded .criterion-toggle svg { transform: rotate(180deg); }

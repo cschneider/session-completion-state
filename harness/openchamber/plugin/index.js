@@ -799,7 +799,7 @@ var SESSION = /^ses[\w-]{1,160}$/;
 var LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.5.0" : null;
+var VERSION = true ? "0.5.1" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {
