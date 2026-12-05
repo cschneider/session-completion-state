@@ -45,8 +45,9 @@ machine.
   `~/.copilot/extensions/completion`, remove that folder
   (`rm -rf ~/.copilot/extensions/completion`); until then the plugin stays inactive and logs a
   warning, and the old copy keeps serving the tools. Records are kept either way.
-- **OpenChamber:** in **Settings → Extensions**, add from Git
-  `https://github.com/cschneider/session-completion-state.git` with branch `openchamber`, and
+- **OpenChamber:** in **Settings → Extensions**, add the Git URL
+  `https://github.com/cschneider/session-completion-state.git#openchamber` (the part after `#`
+  selects the branch; without it OpenChamber reads `main`, which is not an extension), and
   approve its OpenCode plugin, skills and panel service. Every release publishes the built
   extension to that branch, so OpenChamber offers each new version as an update there. To install
   a pinned release instead, add `openchamber-extension.zip` from a
