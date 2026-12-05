@@ -735,7 +735,7 @@ function openStore(path) {
 }
 
 // openchamber/service.mjs
-var CAPABILITIES = { continuation: false, live: false };
+var CAPABILITIES = { continuation: true, live: false };
 function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
@@ -763,7 +763,6 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
     const [, session, history] = route;
     try {
       const command = request.method === "POST" ? await body(request) : void 0;
-      if (command?.op === "automatic") return json(400, { error: "Automatic continuation is not available in OpenCode." });
       const target = await fetch(new URL(`/api/session/${session}`, upstream), {
         headers: { authorization: `Bearer ${token}` },
         redirect: "error",

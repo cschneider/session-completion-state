@@ -7,7 +7,7 @@ import { sessionApi } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 
-export const CAPABILITIES = { continuation: false, live: false };
+export const CAPABILITIES = { continuation: true, live: false };
 
 export function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
@@ -37,7 +37,6 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
     const [, session, history] = route;
     try {
       const command = request.method === "POST" ? await body(request) : undefined;
-      if (command?.op === "automatic") return json(400, { error: "Automatic continuation is not available in OpenCode." });
       const target = await fetch(new URL(`/api/session/${session}`, upstream), {
         headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),
       });

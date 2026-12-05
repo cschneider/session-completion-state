@@ -88,9 +88,10 @@ tools keep working.
 No watcher, provider credentials, or Node package installation is required. The panel provides
 user corrections, evidence, waivers, source scope, labels, deadlines, and change history.
 
-Automatic continuation is experimental, Copilot-only, and off until enabled in the panel. It
-relies on the host's stop hook, never grants permissions, and requests at most four continuations
-per chain. OpenCode has no equivalent hook, so its panel does not offer it.
+Automatic continuation is experimental and off until enabled for the session in the panel.
+Copilot uses its stop hook; OpenCode sends a synthetic follow-up to the same session after a
+successful turn. Both stop when there is no progress or only outside work remains, never grant
+permissions, and request at most four continuations per chain.
 
 The loopback panel and the store are for use on one trusted machine; they are not a security
 boundary against other processes running as your OS user.

@@ -112,7 +112,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The plugin's per-turn context tells the model to follow guidance returned by `completion_read` | `active` on tool use, `archived` when archived or deleted, `active` when unarchived | Not available: OpenCode has no stop hook |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The plugin's per-turn context tells the model to follow guidance returned by `completion_read` | `active` on tool use, `idle` after a successful turn, `archived` when archived or deleted, `active` when unarchived | Opt-in synthetic follow-up after a successful turn |
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
@@ -418,8 +418,9 @@ continuation. Rephrasing status alone does not count as progress. Surface the re
 leave unfinished criteria open. The gate grants no
 permissions, bypasses no approvals, and neither polls nor schedules wake-ups.
 [Copilot CLI's `agentStop` hook](https://docs.github.com/en/copilot/reference/hooks-reference)
-can request another turn within its continuation limits. Verify the Desktop adapter's
-behavior before enabling the gate there; without a supported hook, continuation is advisory.
+can request another turn within its continuation limits. In OpenCode, the adapter checks the
+record on `session.execution.succeeded` and, if work can continue, queues a synthetic
+follow-up to the same session. Delivery uses the idle message identity to prevent duplicates.
 
 ## Checks
 
