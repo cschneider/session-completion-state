@@ -146,11 +146,30 @@ function criterionRow(c, sources, view, late, expanded) {
   toggle.className = "criterion-toggle";
   toggle.dataset.part = "toggle";
   toggle.setAttribute("aria-controls", detail.id);
-  toggle.append(icon("chevron"), node("span", c.statement, "criterion-title"));
+  const title = node("span", c.statement, "criterion-title");
+  toggle.append(icon("chevron"), title);
+  const waitingActor = view.order === 2 ? view.actor?.trim() : "";
+  let preview;
+  if (waitingActor) {
+    title.id = `${detail.id}-title`;
+    preview = node("span", "", "criterion-preview");
+    preview.id = `${detail.id}-preview`;
+    preview.append(node("strong", waitingActor));
+    const unblock = c.next.unblock?.trim();
+    if (unblock) preview.append(` · ${unblock}`);
+    toggle.classList.add("has-preview");
+    toggle.setAttribute("aria-labelledby", title.id);
+    toggle.append(preview);
+  }
   function expand(open) {
     detail.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
     article.classList.toggle("expanded", open);
+    if (preview) {
+      preview.hidden = open;
+      if (open) toggle.removeAttribute("aria-describedby");
+      else toggle.setAttribute("aria-describedby", preview.id);
+    }
   }
   expand(expanded);
   const status = view.actor ? `${view.status} · Next: ${view.actor}` : view.status;
@@ -270,6 +289,15 @@ function renderCriteria(record, summary, open) {
   }
 }
 
+function sessionGoal(record) {
+  const sources = record.sources.filter(source => !source.removed);
+  const initiatingAsk = sources.find(source => source.role === "initiating")?.ask?.trim();
+  const sourceAsk = initiatingAsk || (sources.length === 1 ? sources[0].ask?.trim() : "");
+  if (sourceAsk) return sourceAsk;
+  const criteria = record.criteria.filter(criterion => criterion.state !== "retired");
+  return criteria.length === 1 ? criteria[0].statement : "";
+}
+
 function render() {
   const { record, summary } = snapshot;
   $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
@@ -285,6 +313,10 @@ function render() {
     $("overview").append(node("p", "No completion record yet. Ask the session to track the outcomes for this work."));
     return;
   }
+  const goal = sessionGoal(record);
+  const goalBlock = node("div", "", "session-goal");
+  goalBlock.append(node("h2", "Session goal"), node("p", goal || "No session goal recorded.", goal ? "" : "muted"));
+  $("overview").append(goalBlock);
   $("overview").append(node("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
     node("p", record.outcome?.reason ?? record.status));
   if (summary.ready && !record.outcome) $("overview").append(node("p", "Criteria are settled. No outcome has been recorded."));
