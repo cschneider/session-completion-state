@@ -1,0 +1,6 @@
+{
+  "name": "session-completion-state-opencode",
+  "type": "module",
+  "exports": "./index.js",
+  "version": "0.4.0"
+}

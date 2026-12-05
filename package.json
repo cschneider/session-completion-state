@@ -1,0 +1,29 @@
+{
+  "name": "session-completion-state-openchamber",
+  "version": "0.4.0",
+  "license": "Apache-2.0",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
+    "contributes": {
+      "opencodePlugin": "plugin",
+      "skills": "skills",
+      "panel": {
+        "id": "session-completion-state",
+        "name": "Completion",
+        "icon": "checkbox-circle-line",
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "service": {
+        "entry": "service/main.mjs",
+        "runtime": "host",
+        "provides": [
+          "opencode"
+        ]
+      }
+    }
+  }
+}
