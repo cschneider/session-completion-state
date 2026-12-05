@@ -1,0 +1,833 @@
+// .github/extensions/completion/core.mjs
+var CompletionError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+function requireThat(condition, message, code = "invalid") {
+  if (!condition) throw new CompletionError(code, message);
+}
+var initial = () => ({
+  revision: 0,
+  status: "",
+  outcome: null,
+  automatic: false,
+  groups: [],
+  sources: [],
+  criteria: []
+});
+var SOURCE_KINDS = ["conversation", "work-item", "document"];
+var CHECKS = ["judgment", "manual"];
+var ACTORS = ["agent", "user", "external"];
+var RESULTS = ["met", "waived"];
+var OUTCOMES = ["completed", "abandoned", "not-ours"];
+function oneOf(values, value, field) {
+  requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
+}
+var active = (c) => c.state !== "retired";
+var unresolved = (c) => active(c) && (c.recheck || ["open", "blocked"].includes(c.state));
+var eligible = (criteria) => criteria.some(active) && !criteria.some(unresolved);
+var clock = (now) => now === void 0 ? Date.now() : Date.parse(now);
+var overdue = (c, now) => unresolved(c) && Boolean(c.dueAt) && Date.parse(c.dueAt) <= clock(now);
+var nextKind = (c, now) => overdue(c, now) ? "agent" : c.next.kind;
+function summarize(record, now) {
+  const pending = record.criteria.filter(unresolved);
+  const kinds = new Set(pending.map((c) => nextKind(c, now)));
+  const headline = record.outcome?.kind ?? (kinds.has("user") ? "needs-user" : !pending.length || kinds.has("agent") ? "needs-agent" : "waiting-on-others");
+  return {
+    headline,
+    ready: eligible(record.criteria),
+    overdue: pending.filter((c) => overdue(c, now)).map((c) => c.id),
+    groups: record.groups.map((g) => ({
+      ...g,
+      labels: g.labels ?? [],
+      complete: eligible(record.criteria.filter((c) => c.group === g.id))
+    }))
+  };
+}
+function view(record, { session, harness = null, sessionState = null, updatedAt = null } = {}, now) {
+  const summary = summarize(record, now);
+  const pending = record.criteria.filter(unresolved);
+  return {
+    session,
+    harness,
+    sessionState,
+    updatedAt,
+    revision: record.revision,
+    status: record.status,
+    outcome: record.outcome,
+    headline: summary.headline,
+    ready: summary.ready,
+    orphaned: sessionState === "archived" && !record.outcome && pending.length > 0,
+    labels: record.labels ?? [],
+    guidance: record.guidance ?? null,
+    nextActors: pending.map((c) => ({
+      criterion: c.id,
+      group: c.group,
+      kind: nextKind(c, now),
+      name: c.next.name,
+      since: c.next.since,
+      unblock: c.next.unblock,
+      dueAt: c.dueAt ?? null,
+      overdue: overdue(c, now)
+    })),
+    overdue: summary.overdue,
+    groups: summary.groups.map((g) => ({
+      id: g.id,
+      title: g.title,
+      summary: g.summary,
+      labels: g.labels,
+      complete: g.complete,
+      unresolved: pending.filter((c) => c.group === g.id).map((c) => c.id)
+    })),
+    sources: record.sources.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      url: s.url,
+      identity: s.identity ?? null,
+      role: s.role,
+      removed: s.removed
+    }))
+  };
+}
+function normalizeUrl(value) {
+  const url = new URL(value);
+  url.hash = "";
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+  return url.href;
+}
+function text(value, field, max = 2e3) {
+  requireThat(typeof value === "string" && value.trim().length > 0 && value.length <= max, `Invalid ${field}.`);
+  return value.trim();
+}
+function id(value) {
+  requireThat(typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(value), "Invalid identifier.");
+  return value;
+}
+function list(value, name) {
+  requireThat(Array.isArray(value) && value.length <= 100, `Invalid ${name}.`);
+  return value;
+}
+function role(actor) {
+  if (actor === "agent" || actor === "user") return { kind: actor };
+  const consumer = typeof actor === "string" ? /^consumer:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/.exec(actor) : null;
+  requireThat(consumer, "Invalid actor.");
+  return { kind: "consumer", name: consumer[1] };
+}
+function time(value, field) {
+  requireThat(typeof value === "string" && Number.isFinite(Date.parse(value)), `Invalid ${field}.`);
+  return new Date(Date.parse(value)).toISOString();
+}
+function guidanceRef(value) {
+  requireThat(
+    typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9:._/-]{0,199}$/.test(value) && !value.includes(".."),
+    "Guidance must reference installed instructions, such as skill:name."
+  );
+  return value;
+}
+function setLabel(labels, namespace, key, value) {
+  const result = labels.filter((label) => label.namespace !== namespace || label.id !== key);
+  if (value !== null) result.push({ namespace, id: key, value: text(value, "label value", 500) });
+  requireThat(result.length <= 100, "Too many labels.");
+  return result;
+}
+function addSource(record, input) {
+  const key = id(input.id);
+  requireThat(!record.sources.some((s) => s.id === key), "Source identifier already exists.");
+  oneOf(SOURCE_KINDS, input.kind, "source kind");
+  const url = link(input.url);
+  requireThat(!record.sources.some((s) => s.url === url), "Source already exists or was removed.");
+  if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
+  record.sources.push({
+    id: key,
+    kind: input.kind,
+    url,
+    ask: text(input.ask, "source ask"),
+    identity: input.identity ? text(input.identity, "source identity", 500) : null,
+    role: record.sources.length ? "added" : "initiating",
+    referredBy: input.referredBy ?? null,
+    include: [],
+    exclude: [],
+    scopeNote: "",
+    removed: false
+  });
+}
+function safeLink(value) {
+  try {
+    const url = new URL(value);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+function link(value) {
+  const url = safeLink(text(value, "link"));
+  requireThat(url, "Links must use HTTP or HTTPS without credentials.");
+  return url;
+}
+function one(items, key) {
+  const item = items.find((row) => row.id === id(key));
+  requireThat(item, `Unknown identifier: ${key}.`);
+  return item;
+}
+function next(value, previous, now) {
+  oneOf(ACTORS, value?.kind, "next actor kind");
+  const name = value.kind === "external" ? text(value.name, "external actor", 160) : null;
+  return {
+    kind: value.kind,
+    name,
+    unblock: value.kind === "agent" ? null : text(value.unblock, "unblock condition"),
+    handoff: value.handoff ? link(value.handoff) : null,
+    since: previous?.kind === value.kind && previous.name === name ? previous.since : now
+  };
+}
+function refs(value, sources) {
+  const result = list(value, "source references").map((r) => {
+    const source = one(sources, r?.source);
+    requireThat(!source.removed, "Cannot reference a removed source.");
+    const anchor = text(r.anchor, "anchor");
+    requireThat(!source.include.length || source.include.includes(anchor), "Anchor is outside the source scope.");
+    requireThat(!source.exclude.includes(anchor), "Anchor is excluded from the source scope.");
+    return { source: source.id, anchor, revision: r.revision ? text(r.revision, "source revision") : null };
+  });
+  requireThat(new Set(result.map((r) => JSON.stringify([r.source, r.anchor]))).size === result.length, "Duplicate source reference.");
+  return result;
+}
+function detach(record, source, keep) {
+  for (const criterion of record.criteria.filter(active)) {
+    const remaining = criterion.refs.filter((r) => r.source !== source || keep(r));
+    if (remaining.length === criterion.refs.length) continue;
+    criterion.refs = remaining;
+    if (!remaining.length && !criterion.local) {
+      criterion.state = "retired";
+      criterion.recheck = false;
+    }
+  }
+}
+function transition(previous, input, actor, now) {
+  requireThat(input && typeof input === "object", "Expected a command.");
+  const who = role(actor);
+  const record = structuredClone(previous);
+  const { op } = input;
+  const reason = text(input.reason, "change reason");
+  const user = who.kind === "user";
+  requireThat(
+    who.kind !== "consumer" || ["seed", "label"].includes(op),
+    "A consumer can only seed a record and set its own labels."
+  );
+  switch (op) {
+    case "seed": {
+      requireThat(who.kind === "consumer", "Only a consumer can seed a record.");
+      const namespace = who.name;
+      record.namespaces ??= {};
+      record.namespaces[namespace] = { writable: input.writable === void 0 ? record.namespaces[namespace]?.writable ?? [] : [...new Set(list(input.writable, "writable keys").map(id))].sort() };
+      if (input.labels !== void 0) {
+        requireThat(input.labels && typeof input.labels === "object" && !Array.isArray(input.labels), "Invalid labels.");
+        for (const [key, value] of Object.entries(input.labels)) {
+          record.labels = setLabel(record.labels ?? [], namespace, id(key), value);
+        }
+      }
+      if (input.guidance !== void 0) {
+        requireThat(!record.guidance || record.guidance.consumer === namespace, "Another consumer set this record's guidance.");
+        record.guidance = input.guidance === null ? null : { consumer: namespace, ref: guidanceRef(input.guidance) };
+      }
+      if (input.source !== void 0 && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
+      break;
+    }
+    case "status":
+      record.status = text(input.status, "status");
+      break;
+    case "automatic":
+      requireThat(user && typeof input.enabled === "boolean", "Only the user can change continuation.");
+      record.automatic = input.enabled;
+      break;
+    case "group": {
+      const key = id(input.id);
+      const group = {
+        id: key,
+        title: text(input.title, "group title", 160),
+        summary: input.summary ? text(input.summary, "group summary") : ""
+      };
+      const index = record.groups.findIndex((g) => g.id === key);
+      if (index < 0) record.groups.push(group);
+      else record.groups[index] = group;
+      break;
+    }
+    case "source":
+      addSource(record, input);
+      break;
+    case "identity": {
+      const source = one(record.sources, input.id ?? input.source);
+      requireThat(!source.removed, "Source was removed.");
+      source.identity = input.identity === null ? null : text(input.identity, "source identity", 500);
+      break;
+    }
+    case "scope":
+    case "remove-source": {
+      requireThat(user, "Only the user can set scope or remove sources.");
+      const source = one(record.sources, input.id);
+      requireThat(!source.removed, "Source was removed.");
+      if (op === "scope") {
+        source.include = list(input.include, "include").map((x) => text(x, "included anchor"));
+        source.exclude = list(input.exclude, "exclude").map((x) => text(x, "excluded anchor"));
+        source.scopeNote = text(input.note, "scope note");
+      } else source.removed = true;
+      detach(record, source.id, (r) => !source.removed && (!source.include.length || source.include.includes(r.anchor)) && !source.exclude.includes(r.anchor));
+      break;
+    }
+    case "label": {
+      const namespace = id(input.namespace);
+      const key = id(input.id);
+      const writable = record.namespaces?.[namespace]?.writable ?? [];
+      requireThat(
+        user || who.kind === "consumer" && who.name === namespace || who.kind === "agent" && writable.includes(key),
+        "This label is not writable by this actor."
+      );
+      const target = input.group ? one(record.groups, input.group) : record;
+      target.labels = setLabel(target.labels ?? [], namespace, key, input.value === null ? null : input.value);
+      break;
+    }
+    case "criterion": {
+      const key = id(input.id);
+      const old = record.criteria.find((c) => c.id === key);
+      requireThat(!old || active(old) && (user || !old.protected), "Criterion is retired or protected by a user decision.");
+      const statement = text(input.statement, "criterion statement");
+      oneOf(CHECKS, input.check, "check");
+      const group = input.group === void 0 ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
+      const references = refs(input.refs ?? old?.refs ?? [], record.sources);
+      const local = input.local ?? old?.local ?? !references.length;
+      requireThat(typeof local === "boolean" && (local || references.length), "Criterion requires a source or local ask.");
+      requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
+      const material = Boolean(old && (input.material || statement !== old.statement || input.check !== old.check));
+      const state = material ? "open" : old?.state ?? "open";
+      const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
+      const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
+      const dueAt = input.dueAt === void 0 ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
+      const current = {
+        ...old,
+        id: key,
+        group,
+        statement,
+        check: input.check,
+        refs: references,
+        local,
+        revision: (old?.revision ?? 0) + (!old || material ? 1 : 0),
+        state,
+        recheck: material || (old?.recheck ?? false),
+        next: assignment,
+        dueAt,
+        protected: user || (old?.protected ?? false),
+        verdict: material ? null : old?.verdict ?? null
+      };
+      if (old) record.criteria[record.criteria.indexOf(old)] = current;
+      else record.criteria.push(current);
+      if ((!old || material) && record.outcome?.actor === "agent") record.outcome = null;
+      break;
+    }
+    case "wait":
+    case "recheck":
+    case "withdraw":
+    case "retire":
+    case "verdict": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion), "Criterion is retired.");
+      requireThat(user || (!criterion.protected || op === "wait" || op === "verdict") && criterion.verdict?.actor !== "user", "Criterion is protected by a user decision.");
+      if (op === "wait") {
+        requireThat(unresolved(criterion), "Only unresolved criteria can wait.");
+        criterion.next = next(input.next, criterion.next, now);
+        criterion.state = criterion.next.kind === "agent" ? "open" : "blocked";
+      } else if (op === "recheck") {
+        criterion.revision++;
+        criterion.state = "open";
+        criterion.recheck = true;
+        criterion.verdict = null;
+        criterion.next = next(criterion.check === "manual" ? { kind: "user", unblock: "Recheck the evidence and record a manual decision." } : { kind: "agent" }, criterion.next, now);
+      } else if (op === "withdraw") {
+        const source = one(record.sources, input.source);
+        const anchor = text(input.anchor, "withdrawn anchor");
+        const remaining = criterion.refs.filter((r) => r.source !== source.id || r.anchor !== anchor);
+        requireThat(remaining.length < criterion.refs.length, "No matching source reference.");
+        criterion.refs = remaining;
+        if (!remaining.length && !criterion.local) {
+          criterion.state = "retired";
+          criterion.recheck = false;
+        }
+      } else if (op === "retire") {
+        const replacements = list(input.replacements ?? [], "replacements").map((key) => one(record.criteria, key));
+        requireThat(user || !criterion.refs.length || replacements.length, "Withdraw supporting source references or name replacement criteria.");
+        requireThat(replacements.every((c) => c.id !== criterion.id && active(c)), "Invalid replacement criterion.");
+        requireThat(user || criterion.refs.every((ref) => replacements.some((c) => c.refs.some((r) => r.source === ref.source && r.anchor === ref.anchor))), "Replacement criteria must preserve supporting references.");
+        criterion.replacements = replacements.map((c) => c.id);
+        criterion.state = "retired";
+        criterion.recheck = false;
+      } else {
+        requireThat(input.criterionRevision === criterion.revision, "Evidence is for an obsolete criterion revision.", "stale");
+        oneOf(RESULTS, input.result, "verdict result");
+        requireThat(user || input.result !== "waived" && criterion.check !== "manual", "This verdict requires a user decision.");
+        criterion.verdict = {
+          result: input.result,
+          evidence: text(input.evidence, "evidence"),
+          url: input.url ? link(input.url) : null,
+          actor,
+          criterionRevision: criterion.revision,
+          at: now
+        };
+        criterion.state = input.result;
+        criterion.recheck = false;
+        if (user) criterion.protected = true;
+      }
+      break;
+    }
+    case "move": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion) && (user || !criterion.protected), "Criterion is retired or protected.");
+      const target = refs([input.target], record.sources)[0];
+      requireThat(user || !input.fromSource, "Only the user can replace an existing source reference.");
+      if (input.fromSource) requireThat(criterion.refs.some((r) => r.source === input.fromSource && r.anchor === input.fromAnchor), "No matching source reference to move.");
+      if (input.proposed) {
+        criterion.proposedMove = { target, url: link(input.url) };
+      } else {
+        criterion.documentedBy = link(input.url);
+        criterion.refs = [...criterion.refs.filter((r) => (r.source !== target.source || r.anchor !== target.anchor) && (!input.fromSource || r.source !== input.fromSource || r.anchor !== input.fromAnchor)), target];
+        if (!input.fromSource) criterion.local = false;
+        delete criterion.proposedMove;
+      }
+      break;
+    }
+    case "outcome":
+      requireThat(record.outcome === null, "Reopen the record before replacing its outcome.");
+      oneOf(OUTCOMES, input.kind, "outcome kind");
+      requireThat(input.kind !== "completed" || eligible(record.criteria), "Unresolved criteria prevent completion.");
+      record.outcome = { kind: input.kind, reason, actor, at: now };
+      break;
+    case "reopen":
+      requireThat(record.outcome && (user || record.outcome.actor !== "user"), "No outcome the agent can reopen.");
+      record.outcome = null;
+      break;
+    default:
+      throw new CompletionError("invalid", "Unknown operation.");
+  }
+  if (record.outcome?.kind === "completed" && !eligible(record.criteria)) record.outcome = null;
+  if (JSON.stringify(record) !== JSON.stringify(previous)) record.revision++;
+  return record;
+}
+
+// opencode/plugin.mjs
+import { fileURLToPath } from "node:url";
+
+// .github/extensions/completion/api.mjs
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+var SKILL = "completion-criteria";
+var SKILL_LINE = `Follow the \`${SKILL}\` skill when you create or update completion criteria.`;
+var START_LINE = "When the user gives you work (a task, or an issue, ticket, pull request or document link), create the completion record before your first investigation step or change: link the goal source and add the initial criteria. Do not wait for a skill or playbook to ask for it.";
+var object = { type: "object" };
+var string = { type: "string" };
+var strings = { type: "array", items: string };
+var nullableString = { type: ["string", "null"] };
+var AGENT_OPERATIONS = [
+  "status",
+  "group",
+  "source",
+  "identity",
+  "label",
+  "criterion",
+  "wait",
+  "recheck",
+  "withdraw",
+  "retire",
+  "move",
+  "verdict",
+  "outcome",
+  "reopen"
+];
+var reference = {
+  ...object,
+  required: ["source", "anchor"],
+  additionalProperties: false,
+  properties: { source: string, anchor: string, revision: string }
+};
+var TOOL_SPECS = [
+  {
+    name: "completion_read",
+    description: "Read the current session completion record before evaluating progress or declaring success. If it carries guidance, follow those instructions when you maintain the record.",
+    parameters: { ...object, properties: {}, additionalProperties: false }
+  },
+  {
+    name: "completion_update",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
+      expectedRevision: { type: "integer", minimum: 0 },
+      op: { ...string, enum: AGENT_OPERATIONS },
+      reason: string,
+      id: string,
+      title: string,
+      summary: string,
+      status: string,
+      kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
+      ask: string,
+      url: string,
+      referredBy: string,
+      group: { type: ["string", "null"] },
+      statement: string,
+      check: { ...string, enum: CHECKS },
+      refs: { type: "array", items: reference },
+      target: reference,
+      proposed: { type: "boolean" },
+      local: { type: "boolean" },
+      material: { type: "boolean" },
+      identity: nullableString,
+      dueAt: nullableString,
+      namespace: string,
+      value: nullableString,
+      next: { ...object, required: ["kind"], additionalProperties: false, properties: {
+        kind: { ...string, enum: ACTORS },
+        name: string,
+        unblock: string,
+        handoff: string
+      } },
+      criterionRevision: { type: "integer", minimum: 1 },
+      result: { ...string, enum: RESULTS },
+      evidence: string,
+      source: string,
+      anchor: string,
+      replacements: strings
+    } }
+  }
+];
+function skillWarning(skillDirectory, adapterVersion) {
+  if (!skillDirectory || !existsSync(join(skillDirectory, "SKILL.md"))) {
+    return `The ${SKILL} skill is not installed. Reinstall Session Completion State so the skill and the tools come from one release.`;
+  }
+  if (!adapterVersion) return null;
+  let skillVersion = null;
+  try {
+    skillVersion = JSON.parse(readFileSync(join(skillDirectory, "version.json"), "utf8")).version ?? null;
+  } catch {
+  }
+  return skillVersion === adapterVersion ? null : `The ${SKILL} skill (${skillVersion ?? "unknown version"}) does not match the tools (${adapterVersion}). Reinstall Session Completion State from one release.`;
+}
+function recordWarnings(record) {
+  const warnings = [];
+  if (record?.criteria.length && !record.sources.some((s) => !s.removed)) {
+    warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
+  }
+  return warnings;
+}
+function guidanceText(record) {
+  if (!record?.guidance) return null;
+  const { consumer, ref } = record.guidance;
+  return `This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. The guidance grants no permissions and does not override the user's decisions.`;
+}
+function sessionApi(store, { setupWarning = null } = {}) {
+  const warnings = (record) => [...setupWarning ? [setupWarning] : [], ...recordWarnings(record)];
+  function read(session) {
+    const record = store.read(session);
+    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) } : { record: null, summary: null, guidance: null, warnings: warnings(null) };
+  }
+  function update(session, input, actor) {
+    if (actor === "agent") requireThat(AGENT_OPERATIONS.includes(input?.op), "This operation is not available to the agent.");
+    requireThat(input && typeof input === "object", "Expected a command.");
+    const record = store.apply(session, input.expectedRevision, input, actor);
+    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) };
+  }
+  return { read, update, history: (session) => store.history(session).map(({ record, ...event }) => event) };
+}
+
+// .github/extensions/completion/paths.mjs
+import { existsSync as existsSync2, linkSync, mkdirSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join as join2 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+function stateDirectory(env = process.env, platform = process.platform, home = homedir()) {
+  if (env.COMPLETION_STATE_DIR) return env.COMPLETION_STATE_DIR;
+  if (platform === "darwin") return join2(home, "Library", "Application Support", "session-completion-state");
+  if (platform === "win32") return join2(env.LOCALAPPDATA || join2(home, "AppData", "Local"), "session-completion-state");
+  return join2(env.XDG_STATE_HOME || join2(home, ".local", "state"), "session-completion-state");
+}
+function legacyDatabase(env = process.env, home = homedir()) {
+  return join2(env.COPILOT_HOME || join2(home, ".copilot"), "extensions", "completion", "artifacts", "completion.sqlite");
+}
+function databasePath(env = process.env, platform = process.platform, home = homedir()) {
+  const directory = stateDirectory(env, platform, home);
+  mkdirSync(directory, { mode: 448, recursive: true });
+  const path = join2(directory, "completion.sqlite");
+  const legacy = legacyDatabase(env, home);
+  if (!env.COMPLETION_STATE_DIR && !existsSync2(path) && existsSync2(legacy)) {
+    const staging = join2(directory, `migrate-${process.pid}-${Date.now()}.sqlite`);
+    const source = new DatabaseSync(legacy, { readOnly: true });
+    try {
+      source.prepare("VACUUM INTO ?").run(staging);
+    } finally {
+      source.close();
+    }
+    try {
+      linkSync(staging, path);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    } finally {
+      unlinkSync(staging);
+    }
+  }
+  return path;
+}
+
+// .github/extensions/completion/store.mjs
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
+var SCHEMA = 2;
+var SESSION_STATES = ["active", "idle", "archived"];
+function openStore(path) {
+  const db = new DatabaseSync2(path);
+  const listeners = /* @__PURE__ */ new Set();
+  function transaction(fn) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const read = (session) => JSON.parse(db.prepare("SELECT body FROM records WHERE session=?").get(session)?.body ?? "null");
+  function index(session, record) {
+    db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+    const insert = db.prepare("INSERT INTO goal_sources VALUES (?, ?, ?, ?)");
+    for (const source of record.sources.filter((s) => !s.removed)) {
+      insert.run(session, source.id, normalizeUrl(source.url), source.identity ?? null);
+    }
+  }
+  try {
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
+    transaction(() => {
+      const { user_version: version } = db.prepare("PRAGMA user_version").get();
+      requireThat(version <= SCHEMA, "The completion database requires a newer extension.", "schema");
+      if (version === 0) db.exec(`
+        CREATE TABLE records (session TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE history (
+          session TEXT NOT NULL REFERENCES records(session), revision INTEGER NOT NULL,
+          actor TEXT NOT NULL, operation TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL,
+          body TEXT NOT NULL, PRIMARY KEY (session, revision)
+        );
+      `);
+      if (version < 2) {
+        db.exec(`
+          CREATE TABLE goal_sources (session TEXT NOT NULL, source TEXT NOT NULL, url TEXT NOT NULL, identity TEXT,
+            PRIMARY KEY (session, source));
+          CREATE INDEX goal_sources_url ON goal_sources(url);
+          CREATE INDEX goal_sources_identity ON goal_sources(identity);
+          CREATE TABLE sessions (session TEXT PRIMARY KEY, harness TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
+          CREATE TABLE changes (cursor INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, kind TEXT NOT NULL,
+            revision INTEGER, at TEXT NOT NULL);
+          INSERT INTO changes (cursor, session, kind, revision, at)
+            SELECT rowid, session, 'record', revision, at FROM history ORDER BY rowid;
+        `);
+        for (const row of db.prepare("SELECT session, body FROM records").all()) index(row.session, JSON.parse(row.body));
+      }
+      db.exec(`PRAGMA user_version=${SCHEMA}`);
+    });
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const meta = (session) => db.prepare(`SELECT s.harness, s.state AS sessionState,
+      (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?`).get(session, session);
+  const viewOf = (session, record, now) => {
+    const { harness, sessionState, updatedAt } = meta(session);
+    return view(record, { session, harness: harness ?? null, sessionState: sessionState ?? null, updatedAt }, now);
+  };
+  function notify(session, revision) {
+    for (const listener of listeners) {
+      try {
+        listener(session, revision);
+      } catch (error) {
+        process.emitWarning(error instanceof Error ? error : String(error));
+      }
+    }
+  }
+  function commit(session, input, actor, now, check) {
+    requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+    const { record, changed } = transaction(() => {
+      const previous = read(session) ?? initial();
+      check(previous);
+      const record2 = transition(previous, input, actor, now);
+      if (record2.revision === previous.revision) return { record: record2, changed: false };
+      const body = JSON.stringify(record2);
+      db.prepare("INSERT INTO records VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET body=excluded.body").run(session, body);
+      db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record2.revision, actor, input.op, input.reason.trim(), now, body);
+      db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record2.revision, now);
+      index(session, record2);
+      return { record: record2, changed: true };
+    });
+    if (changed) notify(session, record.revision);
+    return record;
+  }
+  const history = (session) => db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision").all(session).map(({ body, ...event }) => ({ ...event, record: JSON.parse(body) }));
+  return {
+    read,
+    history,
+    view: (session, now) => {
+      const record = read(session);
+      return record ? viewOf(session, record, now) : null;
+    },
+    /** Lists record views; `labels` matches `{ "namespace/key": value }`, where `"*"` matches any value. */
+    list({ labels = {} } = {}, now) {
+      const wanted = Object.entries(labels).map(([key, value]) => {
+        const [namespace, id2] = key.split("/");
+        requireThat(namespace && id2, "Label selectors use namespace/key.");
+        return { namespace, id: id2, value };
+      });
+      return db.prepare("SELECT session, body FROM records ORDER BY session").all().map((row) => ({ session: row.session, record: JSON.parse(row.body) })).filter(({ record }) => wanted.every((w) => (record.labels ?? []).some((l) => l.namespace === w.namespace && l.id === w.id && (w.value === "*" || l.value === w.value)))).map(({ session, record }) => viewOf(session, record, now));
+    },
+    /** Finds records whose active goal sources match an identity, falling back to the normalized URL. */
+    lookup({ identity, url } = {}) {
+      requireThat(identity || url, "Look up by identity or URL.");
+      const byIdentity = identity ? db.prepare("SELECT session, source FROM goal_sources WHERE identity=? ORDER BY session").all(identity) : [];
+      if (byIdentity.length || !url) return byIdentity.map((row) => ({ ...row }));
+      let normalized;
+      try {
+        normalized = normalizeUrl(url);
+      } catch {
+        requireThat(false, "Invalid URL.");
+      }
+      return db.prepare("SELECT session, source FROM goal_sources WHERE url=? ORDER BY session").all(normalized).map((row) => ({ ...row }));
+    },
+    /** A read-only snapshot of one record and its history, for handing work to another person. */
+    export(session) {
+      const record = read(session);
+      requireThat(record, "No completion record for this session.", "missing");
+      const { harness, sessionState } = meta(session);
+      return {
+        format: "session-completion-state/export",
+        version: 1,
+        exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        session,
+        harness: harness ?? null,
+        sessionState: sessionState ?? null,
+        record,
+        history: history(session)
+      };
+    },
+    changes: (after = 0) => {
+      requireThat(Number.isSafeInteger(after) && after >= 0, "Invalid change cursor.");
+      return db.prepare("SELECT cursor, session, kind, revision FROM changes WHERE cursor > ? ORDER BY cursor LIMIT 100").all(after).map((row) => ({ ...row }));
+    },
+    /** Records what the harness reports about a session; it is not part of the completion record. */
+    reportSession(session, harness, state, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+      requireThat(typeof harness === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(harness), "Invalid harness.");
+      requireThat(SESSION_STATES.includes(state), "Invalid session state.");
+      const changed = transaction(() => {
+        const current = db.prepare("SELECT harness, state FROM sessions WHERE session=?").get(session);
+        if (current?.harness === harness && current.state === state) return false;
+        db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET harness=excluded.harness, state=excluded.state, at=excluded.at").run(session, harness, state, now);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+        return true;
+      });
+      return changed;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    apply(session, expected, input, actor, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      return commit(session, input, actor, now, (previous) => requireThat(expected === previous.revision, "Record changed. Reload it and retry.", "stale"));
+    },
+    /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
+    seed(session, consumer, input, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      return commit(session, { reason: `Seeded by ${consumer}`, ...input, op: "seed" }, `consumer:${consumer}`, now, () => {
+      });
+    },
+    summary: (session, now) => {
+      const record = read(session);
+      return record ? summarize(record, now) : null;
+    },
+    close: () => db.close()
+  };
+}
+
+// opencode/plugin.mjs
+var GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
+- ${START_LINE}
+- Keep the status current and record verdicts with evidence.
+- Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
+- ${SKILL_LINE}
+- If completion_read returns guidance, load and follow those instructions when you maintain the record.
+- Automatic continuation is not available in OpenCode; state what remains when you stop.`;
+var SESSION = /^ses[\w-]{1,160}$/;
+var LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
+var shared;
+var VERSION = true ? "0.4.1" : null;
+var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
+function open() {
+  if (!shared) {
+    const store = openStore(databasePath());
+    shared = { store, api: sessionApi(store, { setupWarning: skillWarning(SKILL_DIRECTORY, VERSION) }), hosts: /* @__PURE__ */ new Set() };
+  }
+  return shared;
+}
+function run(state, name, session, args) {
+  if (typeof session !== "string" || !SESSION.test(session)) return { error: "Unknown OpenCode session.", code: "session" };
+  try {
+    const result = name === "completion_read" ? state.api.read(session) : state.api.update(session, args ?? {}, "agent");
+    if (state.store.read(session)) state.store.reportSession(session, "opencode", "active");
+    return result;
+  } catch (error) {
+    if (error instanceof CompletionError) return { error: error.message, code: error.code };
+    throw error;
+  }
+}
+async function lifecycle(state, host, signal) {
+  try {
+    for await (const event of host.event.subscribe({ types: Object.keys(LIFECYCLE), signal })) {
+      const session = event.data?.sessionID;
+      if (typeof session === "string" && SESSION.test(session) && state.store.read(session)) {
+        state.store.reportSession(session, "opencode", LIFECYCLE[event.type]);
+      }
+    }
+  } catch {
+  }
+}
+var plugin_default = {
+  id: "session-completion-state",
+  async setup(host) {
+    const state = open();
+    state.hosts.add(host);
+    const events = new AbortController();
+    const dispose = () => {
+      events.abort();
+      state.hosts.delete(host);
+      if (!state.hosts.size && shared === state) {
+        state.store.close();
+        shared = void 0;
+      }
+    };
+    try {
+      await host.session.hook("context", (event) => {
+        event.system.push({ type: "text", text: GUIDE });
+      });
+      await host.tool.transform((editor) => {
+        for (const spec of TOOL_SPECS) {
+          editor.add({
+            name: spec.name,
+            description: spec.description,
+            input: spec.parameters,
+            execute: async (args, context) => ({ content: JSON.stringify(run(state, spec.name, context.sessionID, args)) })
+          });
+        }
+      });
+      void lifecycle(state, host, events.signal);
+      return dispose;
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  }
+};
+export {
+  GUIDE,
+  plugin_default as default,
+  run
+};

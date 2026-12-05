@@ -1,13 +1,13 @@
 // Builds one artifact per harness, each installing the adapter and the completion-criteria skill
-// together: the Copilot plugin (also committed as copilot-plugin/ for the marketplace) and the
-// OpenChamber extension with its OpenCode plugin. Writes release zips and SHA256SUMS.
+// together. Refreshes the Git-installable packages and writes release zips and SHA256SUMS.
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { parseManifest } from "@openchamber/sdk/schemas";
 
-const { version, license, description } = JSON.parse(await readFile("package.json", "utf8"));
+const pkg = JSON.parse(await readFile("package.json", "utf8"));
+const { version, license, description } = pkg;
 const source = ".github/extensions/completion";
 const skill = "skills/completion-criteria";
 const copilot = "dist/copilot-plugin";
@@ -65,9 +65,22 @@ const parsed = parseManifest(manifest);
 if (!parsed.ok) throw new Error(`Invalid OpenChamber manifest: ${JSON.stringify(parsed)}`);
 await writeFile(`${chamber}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`);
 
-// The marketplace installs the committed copy; `npm run package` keeps it equal to this build.
+// Git installs use the committed Copilot package and the OpenChamber manifest at the repo root.
 await rm("copilot-plugin", { recursive: true, force: true });
 await cp(copilot, "copilot-plugin", { recursive: true });
+const gitExtension = "harness/openchamber";
+await rm(gitExtension, { recursive: true, force: true });
+await cp(chamber, gitExtension, { recursive: true, filter: path => path !== `${chamber}/package.json` });
+const gitManifest = structuredClone(manifest.openchamber);
+const contributes = gitManifest.contributes;
+contributes.opencodePlugin = `${gitExtension}/${contributes.opencodePlugin}`;
+contributes.skills = `${gitExtension}/${contributes.skills}`;
+contributes.panel.entry = `${gitExtension}/${contributes.panel.entry}`;
+contributes.service.entry = `${gitExtension}/${contributes.service.entry}`;
+pkg.openchamber = gitManifest;
+const parsedGitManifest = parseManifest(pkg);
+if (!parsedGitManifest.ok) throw new Error(`Invalid Git install manifest: ${JSON.stringify(parsedGitManifest)}`);
+await writeFile("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
 
 const archives = [["session-completion-state-copilot-plugin.zip", "dist", "copilot-plugin"],
   ["openchamber-extension.zip", chamber, "."]];

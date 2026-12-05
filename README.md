@@ -8,7 +8,7 @@ next, and how the work ended.**
 **OpenChamber:** in **Settings → Extensions → Add extension**, paste
 
 ```text
-https://github.com/cschneider/session-completion-state.git#openchamber
+https://github.com/cschneider/session-completion-state.git#release
 ```
 
 and choose **Allow and enable**. New releases are offered as updates on the same page.
@@ -59,16 +59,20 @@ machine.
   copilot plugin install session-completion-state@session-completion-state
   ```
 
-  Start a new session. Ask Copilot to track a request with the Completion tools, then open the
+  Existing installs can run `copilot plugin update session-completion-state@session-completion-state`
+  to pick up a stable release. For previews, install `session-completion-state-next@session-completion-state`
+  instead. Keep only one channel enabled. Start a new session after installing or updating.
+  Ask Copilot to track a request with the Completion tools, then open the
   **Completion** canvas. If you installed an earlier release into
   `~/.copilot/extensions/completion`, remove that folder
   (`rm -rf ~/.copilot/extensions/completion`); until then the plugin stays inactive and logs a
   warning, and the old copy keeps serving the tools. Records are kept either way.
 - **OpenChamber:** in **Settings → Extensions**, add the Git URL
-  `https://github.com/cschneider/session-completion-state.git#openchamber` (the part after `#`
-  selects the branch; without it OpenChamber reads `main`, which is not an extension), and
-  approve its OpenCode plugin, skills and panel service. Every release publishes the built
-  extension to that branch, so OpenChamber offers each new version as an update there. To install
+  `https://github.com/cschneider/session-completion-state.git#release` for stable releases or
+  `https://github.com/cschneider/session-completion-state.git#next` for previews. Approve its
+  OpenCode plugin, skills and panel service. OpenChamber offers updates from the selected branch
+  in Settings → Extensions. To move from a ZIP or `#openchamber` install, remove the old extension
+  and add the Git URL; records stay in the shared store. To install
   a pinned release instead, add `openchamber-extension.zip` from a
   [release](https://github.com/cschneider/session-completion-state/releases) after comparing
   `shasum -a 256 openchamber-extension.zip` with its line in `SHA256SUMS`; a ZIP install is not
@@ -152,11 +156,14 @@ the parity request in both harnesses and compare criteria, checks, verdict state
 
 ## Release
 
-1. Bump `version` in `package.json`, run `npm run package` so `copilot-plugin/` carries the new
-   version, and merge that pull request. CI fails if `copilot-plugin/` differs from the build.
-2. On `main`, run `npm ci && npm test && npm run package`.
-3. Tag `v<version>`, push the tag, and create the GitHub release with `dist/*.zip` and
-   `dist/SHA256SUMS`.
+Development goes to `main`. Release `v<version>` advances `release` and `next` to the same
+tagged commit. A candidate `v<version>-rc.N` publishes a version-stamped build to `next` only.
+
+1. Bump the npm version (`npm version <version> --no-git-tag-version`), run `npm run package`,
+   and merge the pull request. CI verifies both committed Git packages match the build.
+2. Push a stable or candidate tag at that merged commit. The release workflow tests and
+   packages both adapters, attests the archives, updates the appropriate branches, and publishes
+   the GitHub release with the ZIPs and `SHA256SUMS`.
 
 ## License
 

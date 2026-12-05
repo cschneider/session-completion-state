@@ -355,11 +355,19 @@ test("every packaged copy of the skill matches the source", async () => {
   assert.match(expected, /^---\nname: completion-criteria\n/);
   assert.equal(await readFile("copilot-plugin/skills/completion-criteria/SKILL.md", "utf8"), expected);
   const plugin = JSON.parse(await readFile("copilot-plugin/plugin.json", "utf8"));
-  const { version } = JSON.parse(await readFile("package.json", "utf8"));
+  const { version, openchamber } = JSON.parse(await readFile("package.json", "utf8"));
   assert.deepEqual([plugin.version, plugin.extensions, plugin.skills], [version, "extensions/", "skills/"]);
   for (const file of ["extensions/session-completion-state/version.json", "skills/completion-criteria/version.json"]) {
     assert.equal(JSON.parse(await readFile(`copilot-plugin/${file}`, "utf8")).version, version);
   }
+  const { skills, opencodePlugin, panel, service } = openchamber.contributes;
+  assert.equal(await readFile(`${skills}/completion-criteria/SKILL.md`, "utf8"), expected);
+  assert.equal(JSON.parse(await readFile(`${skills}/completion-criteria/version.json`, "utf8")).version, version);
+  assert.equal(JSON.parse(await readFile(`${opencodePlugin}/package.json`, "utf8")).version, version);
+  await Promise.all([panel.entry, service.entry].map(file => readFile(file)));
   const market = JSON.parse(await readFile(".github/plugin/marketplace.json", "utf8"));
-  assert.equal(market.plugins[0].source, "./copilot-plugin");
+  assert.deepEqual(market.plugins.map(({ name, source }) => [name, source.ref, source.path]), [
+    ["session-completion-state", "release", "copilot-plugin"],
+    ["session-completion-state-next", "next", "copilot-plugin"],
+  ]);
 });

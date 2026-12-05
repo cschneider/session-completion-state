@@ -6,7 +6,12 @@
     {
       "name": "session-completion-state",
       "description": "Keep a session's goal explicit: what was asked, what must be true to be done, who acts next, and how the work ended.",
-      "source": "./copilot-plugin"
+      "source": { "source": "github", "repo": "cschneider/session-completion-state", "ref": "release", "path": "copilot-plugin" }
+    },
+    {
+      "name": "session-completion-state-next",
+      "description": "Release candidates and stable releases. Install instead of the stable plugin.",
+      "source": { "source": "github", "repo": "cschneider/session-completion-state", "ref": "next", "path": "copilot-plugin" }
     }
   ]
 }
