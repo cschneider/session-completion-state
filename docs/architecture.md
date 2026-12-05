@@ -113,7 +113,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The plugin's per-turn context tells the model to follow guidance returned by `completion_read` | `active` on tool use, `idle` after a successful turn, `archived` when archived or deleted, `active` when unarchived | Opt-in synthetic follow-up after a successful turn |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived or deleted, `active` when unarchived | Opt-in synthetic follow-up after a successful turn |
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
