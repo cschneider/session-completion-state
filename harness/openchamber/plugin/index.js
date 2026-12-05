@@ -414,6 +414,7 @@ function transition(previous, input, actor, now) {
 }
 
 // opencode/plugin.mjs
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // .github/extensions/completion/api.mjs
@@ -748,6 +749,20 @@ function openStore(path) {
   };
 }
 
+// .github/extensions/completion/stop.mjs
+function stopPolicy(record, run2, limit = 4, now) {
+  if (!record?.automatic || record.outcome) return { kind: "allow" };
+  const current = record.criteria.filter(active);
+  const ready = eligible(current);
+  if (current.length && !ready && !current.some((c) => unresolved(c) && nextKind(c, now) === "agent")) {
+    return { kind: "allow" };
+  }
+  if (run2.count >= limit) return { kind: "limit" };
+  const fingerprint = JSON.stringify(current.map((c) => [c.id, c.state, c.recheck]).sort());
+  if (run2.seen.includes(fingerprint)) return { kind: "stalled" };
+  return { kind: "block", fingerprint, reason: ready ? "Criteria are settled. Read the completion record and record the outcome before stopping." : "Read the completion record. Advance any criterion that can proceed within existing permissions, then record evidence or the exact external blocker. Do not retry a blocked action without new input." };
+}
+
 // opencode/plugin.mjs
 var GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - ${START_LINE}
@@ -755,11 +770,12 @@ var GUIDE = `Session Completion State is available. Use completion_read and comp
 - Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
 - ${SKILL_LINE}
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
-- Automatic continuation is not available in OpenCode; state what remains when you stop.`;
+- When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn. State what remains when you stop.`;
 var SESSION = /^ses[\w-]{1,160}$/;
 var LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
+var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.4.1" : null;
+var VERSION = true ? "0.4.2" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {
@@ -781,14 +797,46 @@ function run(state, name, session, args) {
 }
 async function lifecycle(state, host, signal) {
   try {
-    for await (const event of host.event.subscribe({ types: Object.keys(LIFECYCLE), signal })) {
+    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), SUCCEEDED], signal })) {
       const session = event.data?.sessionID;
-      if (typeof session === "string" && SESSION.test(session) && state.store.read(session)) {
+      if (typeof session !== "string" || !SESSION.test(session)) continue;
+      const record = state.store.read(session);
+      if (!record) continue;
+      if (event.type === SUCCEEDED) {
+        state.store.reportSession(session, "opencode", "idle");
+        if (record.automatic && !record.outcome) void continueSession(state, host, session, signal).catch((error) => {
+          if (!signal.aborted) process.emitWarning("Completion could not send an OpenCode continuation: " + error.name);
+        });
+      } else {
         state.store.reportSession(session, "opencode", LIFECYCLE[event.type]);
       }
     }
   } catch {
   }
+}
+async function continueSession(state, host, sessionID, signal) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
+  const messages = await host.session.context({ sessionID }, options);
+  const idle = messages.at(-1);
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
+  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
+  if (!input) return;
+  const seen = input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
+  const run2 = { count: seen?.length ?? 0, seen: seen ?? [] };
+  const session = await host.session.get({ sessionID }, options);
+  if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
+  const result = stopPolicy(state.store.read(sessionID), run2);
+  if (result.kind !== "block") return;
+  const id2 = `msg_${createHash("sha256").update(`completion:${sessionID}:${idle.id}`).digest("hex")}`;
+  await host.session.synthetic({
+    sessionID,
+    id: id2,
+    text: result.reason,
+    description: "Completion continuation",
+    metadata: { completionContinuation: [...run2.seen, result.fingerprint] },
+    delivery: "queue",
+    resume: true
+  }, options);
 }
 var plugin_default = {
   id: "session-completion-state",
@@ -828,6 +876,7 @@ var plugin_default = {
 };
 export {
   GUIDE,
+  continueSession,
   plugin_default as default,
   run
 };

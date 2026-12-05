@@ -13,7 +13,7 @@
 body { margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui), sans-serif; }
 main { margin: auto; max-width: 760px; padding: 18px clamp(12px, 4vw, 32px); }
 header, .row, summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-h1 { font-size: 24px; margin: 0 0 8px; }
+h1 { font-size: 16px; margin: 0 0 8px; }
 h2 { font-size: 16px; }
 h2, p { margin: 0 0 6px; overflow-wrap: anywhere; }
 small, label { color: var(--muted); }
@@ -23,12 +23,47 @@ details { margin: 8px 0; }
 summary { cursor: pointer; justify-content: flex-start; padding: 10px; font-weight: 600; }
 summary::before { content: "+"; color: var(--muted); }
 details[open] > summary::before { content: "−"; }
-summary .badge { margin-left: auto; }
-.badge { border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; font-size: 12px; }
 .done { color: light-dark(#116329, #77da8b); }
 .wait { color: light-dark(#784900, #f2c46e); }
-details > div, article { padding: 9px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-article small { display: block; }
+details > div { padding: 9px 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.criterion-section { margin: 14px 0; }
+.criterion-section > h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.criterion-group { margin: 8px 0; overflow-wrap: anywhere; }
+.criterion-group > h3 { font-size: 12px; margin: 0 4px; }
+.criterion-group > p, .criterion-group > small { color: var(--muted); font-size: 12px; margin: 0 4px; }
+.criterion { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; margin: 6px 0; }
+.criterion-header { display: flex; align-items: flex-start; padding: 3px 4px; }
+.criterion-header button { display: flex; align-items: center; border: 1px solid transparent; background: none; }
+.criterion-header svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.criterion-toggle { flex: 1; min-width: 0; gap: 5px; padding: 3px 2px; text-align: start; font-weight: 600; }
+.criterion-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.expanded .criterion-title { white-space: normal; overflow-wrap: anywhere; }
+.expanded .criterion-toggle svg { transform: rotate(180deg); }
+.criterion-toggle svg { color: var(--muted); }
+.criterion-detail { border-top: 1px solid var(--border); padding: 7px 10px 8px 28px; overflow-wrap: anywhere; }
+.criterion-detail > small, .criterion-detail > a { display: block; }
+.criterion-detail p { margin: 0 0 2px; }
+.criterion-actions { display: flex; flex: none; opacity: 0; pointer-events: none; }
+.criterion:hover .criterion-actions, .criterion:focus-within .criterion-actions { opacity: 1; pointer-events: auto; }
+.icon-control { position: relative; display: flex; }
+.criterion-header .icon-button { justify-content: center; min-width: 23px; height: calc(1.5em + 8px); padding: 2px 3px; color: var(--muted); }
+.criterion-header .icon-button:hover { border-color: var(--border); }
+.criterion-status .met { color: light-dark(#116329, #77da8b); }
+.criterion-status :is(.user, .recheck, .overdue, .blocked) { color: light-dark(#784900, #f2c46e); }
+.icon-tooltip { display: none; position: absolute; z-index: 1; inset-block-start: 100%; inset-inline-end: 0;
+  width: max-content; max-width: min(240px, 68vw); padding: 3px 7px; border-radius: 5px;
+  background: var(--text); color: var(--surface); font-size: 12px; overflow-wrap: anywhere; }
+.criterion-status .icon-tooltip { inset-inline: 0 auto; }
+.icon-control.show-tip .icon-tooltip, .icon-button:focus-visible + .icon-tooltip { display: block; }
+@media (hover: hover) {
+  .icon-control:hover .icon-tooltip { display: block; }
+}
+@media (hover: none) {
+  .criterion:not(.expanded) .criterion-actions { display: none; }
+  .criterion.expanded .criterion-actions { opacity: 1; pointer-events: auto; }
+  .criterion-header .icon-button { min-width: 28px; min-height: 28px; }
+}
+.icon-control.hide-tip .icon-tooltip { display: none; }
 a { color: var(--focus); }
 button, textarea { font: inherit; }
 button { cursor: pointer; border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; background: var(--surface); color: var(--text); }

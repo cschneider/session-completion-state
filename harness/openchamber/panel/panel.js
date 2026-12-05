@@ -19,6 +19,9 @@ const host = globalThis.completionHost ?? {
 let snapshot;
 let edit;
 let requestVersion = 0;
+let sessionVersion = 0;
+let historyVersion = 0;
+let nextRowId = 0;
 const labels = {
   completed: "Completed", abandoned: "Abandoned", "not-ours": "Not ours", "needs-user": "Needs user",
   "needs-agent": "Needs agent", "waiting-on-others": "Waiting on others",
@@ -53,7 +56,7 @@ function message(el, value) {
 const request = (path, command) => host.request(path, command);
 
 function begin(title, prepare, statement, scope) {
-  edit = { revision: snapshot.record.revision, prepare };
+  edit = { revision: snapshot.record.revision, prepare, focus: rowFocus() };
   $("edit-title").textContent = title;
   $("edit-reason").value = "";
   const editing = statement !== undefined;
@@ -73,53 +76,198 @@ function button(title, run) {
   return el;
 }
 
-function criterionRow(c, sources) {
-  const article = node("article");
-  const row = node("div", "", "row");
-  row.append(node("strong", c.statement), node("span", c.recheck ? "Needs recheck" : c.state, "badge"));
-  article.append(row);
-  if (c.state === "open" || c.state === "blocked" || c.recheck) {
-    const actor = c.next.kind === "external" ? c.next.name : c.next.kind === "user" ? "You" : "Agent";
-    article.append(node("p", `${actor}${c.next.unblock ? `: ${c.next.unblock}` : ""}`),
-      node("small", `Assigned ${new Date(c.next.since).toLocaleString()}`));
-    if (c.next.handoff) article.append(evidenceLink(c.next.handoff, "Open handoff"));
+const iconPaths = {
+  chevron: "m5 6 3 3 3-3",
+  open: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0Z",
+  met: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM5 8l2 2 4-4",
+  waived: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM4 12l8-8",
+  user: "M10.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM3 14v-1a5 5 0 0 1 10 0v1",
+  waiting: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM8 4.5V8l2 1.5",
+  recheck: "M13 8a5 5 0 1 1-1.5-3.6L13 6m0-4v4H9",
+  overdue: "M8 2 1.5 14h13L8 2Zm0 4v3m0 2.5v.1",
+  blocked: "M5 2h6l3 3v6l-3 3H5l-3-3V5Zm1 6h4",
+  correct: "M3 11 11 3l2 2-8 8H3v-2Zm6.5-6.5 2 2",
+  mark: "m3 8 3 3 7-7",
+};
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", iconPaths[name]);
+  svg.append(path);
+  return svg;
+}
+
+function iconControl(name, title, part, run) {
+  const tip = node("span", "", "icon-control");
+  const control = button("", run);
+  control.className = `icon-button ${name}`;
+  control.dataset.part = part;
+  control.setAttribute("aria-label", title);
+  control.append(icon(name));
+  const tooltip = node("span", title, "icon-tooltip");
+  tooltip.setAttribute("aria-hidden", "true");
+  control.addEventListener("blur", () => tip.classList.remove("show-tip", "hide-tip"));
+  tip.addEventListener("pointerleave", () => tip.classList.remove("hide-tip"));
+  tip.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      tip.classList.remove("show-tip");
+      tip.classList.add("hide-tip");
+    }
+  });
+  tip.append(control, tooltip);
+  return tip;
+}
+
+function presentation(c, late) {
+  const pending = c.recheck || c.state === "open" || c.state === "blocked";
+  if (!pending) return { order: 3, name: c.state, status: c.state === "met" ? "Met" : "Waived" };
+  const kind = late ? "agent" : c.next.kind;
+  const actor = kind === "external" ? c.next.name : kind === "user" ? "You" : "Agent";
+  const order = kind === "user" ? 0 : kind === "agent" ? 1 : 2;
+  if (late) return { order, actor, name: "overdue", status: c.recheck ? "Overdue · Needs recheck" : "Overdue" };
+  if (c.recheck) return { order, actor, name: "recheck", status: "Needs recheck" };
+  if (kind === "user") return { order, actor, name: "user", status: "Needs you" };
+  if (kind === "external") return { order, actor, name: "waiting", status: "Waiting" };
+  if (c.state === "blocked") return { order, actor, name: "blocked", status: "Blocked" };
+  return { order, actor, name: "open", status: "Open" };
+}
+
+function criterionRow(c, sources, view, late, expanded) {
+  const article = node("article", "", "criterion");
+  article.dataset.criterion = c.id;
+  const row = node("div", "", "criterion-header");
+  const detail = node("div", "", "criterion-detail");
+  detail.id = `criterion-detail-${++nextRowId}`;
+  const toggle = button("", () => expand(detail.hidden));
+  toggle.className = "criterion-toggle";
+  toggle.dataset.part = "toggle";
+  toggle.setAttribute("aria-controls", detail.id);
+  toggle.append(icon("chevron"), node("span", c.statement, "criterion-title"));
+  function expand(open) {
+    detail.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    article.classList.toggle("expanded", open);
+  }
+  expand(expanded);
+  const status = view.actor ? `${view.status} · Next: ${view.actor}` : view.status;
+  const indicator = iconControl(view.name, status, "status", () => {
+    indicator.classList.remove("hide-tip");
+    indicator.classList.toggle("show-tip");
+  });
+  indicator.classList.add("criterion-status");
+  row.append(indicator, toggle);
+  article.append(row, detail);
+  if (view.actor) {
+    detail.append(node("p", `Next: ${view.actor}`));
+    if (c.next.unblock) detail.append(node("p", `Unblock: ${c.next.unblock}`));
+    detail.append(node("small", `${late && c.next.kind !== "agent" ? "Previous assignment" : "Assigned"} ${new Date(c.next.since).toLocaleString()}`));
+    if (c.next.handoff) detail.append(evidenceLink(c.next.handoff, "Open handoff"));
   }
   if (c.dueAt) {
-    const late = snapshot.summary.overdue?.includes(c.id);
-    article.append(node("small", `${late ? "Overdue since" : "Due"} ${new Date(c.dueAt).toLocaleString()}`, late ? "wait" : ""));
+    detail.append(node("small", `${late ? "Overdue since" : "Due"} ${new Date(c.dueAt).toLocaleString()}`, late ? "wait" : ""));
   }
   if (c.verdict) {
-    article.append(node("small", `${c.verdict.actor}: ${c.verdict.evidence}`));
-    if (c.verdict.url) article.append(evidenceLink(c.verdict.url, "Open evidence"));
+    detail.append(node("small", `${c.recheck ? "Previous evidence · " : ""}${c.verdict.actor}: ${c.verdict.evidence}`));
+    if (c.verdict.url) detail.append(evidenceLink(c.verdict.url, "Open evidence"));
   }
-  if (c.documentedBy) article.append(evidenceLink(c.documentedBy, "Documented goal"));
-  if (c.proposedMove) article.append(evidenceLink(c.proposedMove.url, "Proposed goal move"));
+  if (c.documentedBy) detail.append(evidenceLink(c.documentedBy, "Documented goal"));
+  if (c.proposedMove) detail.append(evidenceLink(c.proposedMove.url, "Proposed goal move"));
   for (const ref of c.refs) {
     const source = sources.find(item => item.id === ref.source);
     if (source) {
       const line = node("small");
       line.append(evidenceLink(source.url, ref.anchor), ref.revision ? ` · ${ref.revision}` : "");
-      article.append(line);
+      detail.append(line);
     }
   }
   if (c.state !== "retired") {
-    const controls = node("div", "", "row");
-    controls.append(button("Correct", () => begin("Correct criterion", (reason, statement) => ({
+    const controls = node("div", "", "criterion-actions");
+    controls.append(iconControl("correct", "Correct", "correct", () => begin("Correct criterion", (reason, statement) => ({
       op: "criterion", id: c.id, statement, check: c.check, group: c.group, reason,
     }), c.statement)));
-    if (c.state !== "met" || c.recheck) controls.append(button("Mark met", () => begin("Record evidence", reason => ({
+    if (c.state !== "met" || c.recheck) controls.append(iconControl("mark", "Mark met", "mark", () => begin("Record evidence", reason => ({
       op: "verdict", id: c.id, result: "met", criterionRevision: c.revision, evidence: reason, reason,
     }))));
-    if (c.state !== "waived") controls.append(button("Waive", () => begin("Waive criterion", reason => ({
+    if (c.state !== "waived") controls.append(iconControl("waived", "Waive", "waive", () => begin("Waive criterion", reason => ({
       op: "verdict", id: c.id, result: "waived", criterionRevision: c.revision, evidence: reason, reason,
     }))));
-    article.append(controls);
+    row.append(controls);
   }
+  for (const link of detail.querySelectorAll("a")) link.dataset.part = JSON.stringify([link.textContent, link.href]);
   return article;
 }
 
 function labelLine(labels) {
   return node("small", labels.map(l => `${l.namespace}/${l.id}: ${l.value}`).join(" · "), "labels");
+}
+
+function rowFocus() {
+  const active = document.activeElement;
+  const criterion = active?.closest(".criterion");
+  return criterion && { id: criterion.dataset.criterion, part: active.dataset.part };
+}
+
+function restoreRowFocus(focus) {
+  if (!focus) return;
+  const row = [...$("groups").querySelectorAll(".criterion")].find(el => el.dataset.criterion === focus.id);
+  const target = row && [...row.querySelectorAll("[data-part]")].find(el => el.dataset.part === focus.part);
+  (target?.getClientRects().length ? target : row?.querySelector(".criterion-toggle"))?.focus({ preventScroll: true });
+}
+
+function appendGroup(section, group) {
+  const body = node("div", "", "criterion-group");
+  body.append(node("h3", group.title));
+  if (group.summary) body.append(node("p", group.summary));
+  if (group.labels?.length) body.append(labelLine(group.labels));
+  section.append(body);
+  return body;
+}
+
+function renderCriteria(record, summary, open) {
+  const late = new Set(summary.overdue);
+  const groups = new Map(summary.groups.map(group => [group.id, group]));
+  const unused = new Set(groups.keys());
+  const buckets = Array.from({ length: 4 }, () => new Map());
+  for (const c of record.criteria) {
+    if (c.state === "retired") continue;
+    const view = presentation(c, late.has(c.id));
+    const bucket = buckets[view.order];
+    if (!bucket.has(c.group)) bucket.set(c.group, []);
+    bucket.get(c.group).push({ c, view });
+  }
+  const sections = [
+    ["Needs action", [0, 1]], ["Waiting on others", [2]], ["Resolved", [3]],
+  ];
+  for (const [title, orders] of sections) {
+    const section = node("section", "", "criterion-section");
+    section.append(node("h2", title));
+    let groupId;
+    let body;
+    // Keep user work ahead of agent work, even if a logical group has both.
+    for (const order of orders) {
+      for (const id of [...groups.keys(), null]) {
+        for (const { c, view } of buckets[order].get(id) ?? []) {
+          if (id !== groupId) {
+            groupId = id;
+            body = id === null ? section : appendGroup(section, groups.get(id));
+            unused.delete(id);
+          }
+          body.append(criterionRow(c, record.sources, view, late.has(c.id), open.has(c.id)));
+        }
+      }
+    }
+    if (section.childElementCount > 1) $("groups").append(section);
+  }
+  if (unused.size) {
+    const section = node("section", "", "criterion-section");
+    section.append(node("h2", "Groups without active criteria"));
+    for (const id of unused) appendGroup(section, groups.get(id));
+    $("groups").append(section);
+  }
 }
 
 function render() {
@@ -128,7 +276,8 @@ function render() {
   $("automatic").disabled = false;
   $("automatic").checked = record?.automatic ?? false;
   $("overview").replaceChildren();
-  const open = new Set([...$("groups").querySelectorAll("details[open]")].map(el => el.dataset.group));
+  const focus = rowFocus();
+  const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map(el => el.dataset.criterion));
   $("groups").replaceChildren();
   const sourceBody = $("sources").querySelector("div");
   sourceBody.replaceChildren();
@@ -143,21 +292,8 @@ function render() {
   if (record.guidance) $("overview").append(node("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
   if (record.labels?.length) $("overview").append(labelLine(record.labels));
   if (record.outcome) $("overview").append(button("Reopen", () => begin("Reopen completion", reason => ({ op: "reopen", reason }))));
-  for (const g of [...summary.groups, { id: null, title: "Ungrouped" }]) {
-    const criteria = record.criteria.filter(c => c.group === g.id && c.state !== "retired");
-    if (!g.id && !criteria.length) continue;
-    const block = node("details");
-    block.dataset.group = g.id ?? "";
-    block.open = open.has(block.dataset.group) || (!open.size && !g.complete);
-    const title = node("summary", g.title);
-    title.append(node("span", g.complete ? "Complete" : criteria.length ? "Open" : "No active criteria",
-      `badge ${g.complete ? "done" : "wait"}`));
-    block.append(title);
-    if (g.summary) block.append(node("div", g.summary));
-    if (g.labels?.length) block.append(labelLine(g.labels));
-    block.append(...criteria.map(c => criterionRow(c, record.sources)));
-    $("groups").append(block);
-  }
+  renderCriteria(record, summary, open);
+  restoreRowFocus(focus);
   for (const source of record.sources.filter(s => !s.removed)) {
     const el = node("div", "", "row");
     el.append(evidenceLink(source.url, source.ask), source.scopeNote ? ` · ${source.scopeNote}` : "",
@@ -177,8 +313,11 @@ async function refresh() {
   try {
     const current = await request("/state");
     if (version !== requestVersion) return;
+    // OpenChamber polls even when the record is unchanged. Deadlines can change without a write.
+    const changed = !snapshot || current.record?.revision !== snapshot.record?.revision ||
+      current.summary?.overdue.join() !== snapshot.summary?.overdue.join();
     snapshot = current;
-    render();
+    if (changed) render();
     message($("error"), "");
     if ($("history").open) await refreshHistory();
   } catch (error) {
@@ -188,12 +327,14 @@ async function refresh() {
 
 async function refreshHistory() {
   const target = $("history").querySelector("div");
+  const version = ++historyVersion;
   try {
     const events = await request("/history");
+    if (version !== historyVersion) return;
     target.replaceChildren(...events.reverse().map(event => node("p",
       `${new Date(event.at).toLocaleString()} · ${event.actor} · ${event.operation}: ${event.reason}`)));
   } catch (error) {
-    target.textContent = error.message;
+    if (version === historyVersion) target.textContent = error.message;
   }
 }
 
@@ -207,24 +348,33 @@ $("automatic").addEventListener("change", async () => {
     await refresh();
   } catch (error) {
     await refresh();
+    $("automatic").checked = snapshot?.record?.automatic ?? false;
     message($("error"), error.message);
+  } finally {
+    $("automatic").disabled = false;
   }
 });
 $("cancel").addEventListener("click", () => $("edit").close());
+$("edit").addEventListener("close", () => {
+  if (!$("edit").open && document.activeElement === document.body) restoreRowFocus(edit?.focus);
+});
 $("edit").querySelector("form").addEventListener("submit", async event => {
   event.preventDefault();
   const submit = event.submitter;
+  const session = sessionVersion;
   submit.disabled = true;
   try {
     const command = edit.prepare($("edit-reason").value, $("edit-statement").value);
     await request("/state", { ...command, expectedRevision: edit.revision });
+    if (session !== sessionVersion) return;
     $("edit").close();
     await refresh();
   } catch (error) {
+    if (session !== sessionVersion) return;
     message($("edit-error"), error.message);
     await refresh();
   } finally {
-    submit.disabled = false;
+    if (session === sessionVersion) submit.disabled = false;
   }
 });
 if (host.live) {
@@ -232,7 +382,22 @@ if (host.live) {
   stream.onopen = stream.onmessage = refresh;
   stream.onerror = () => message($("error"), "Live updates disconnected. Reconnecting…");
 } else {
-  host.onSession?.(() => void refresh());
+  host.onSession?.(() => {
+    sessionVersion++;
+    historyVersion++;
+    snapshot = undefined;
+    edit = undefined;
+    $("edit").close();
+    $("edit").querySelector('[type="submit"]').disabled = false;
+    $("automatic").disabled = true;
+    for (const id of ["sources", "history"]) {
+      $(id).open = false;
+      $(id).querySelector("div").replaceChildren();
+    }
+    for (const id of ["overview", "groups"]) $(id).replaceChildren();
+    message($("error"), "");
+    void refresh();
+  });
   setInterval(() => { if (document.visibilityState === "visible" && !$("edit").open) void refresh(); }, 3000);
 }
 void refresh();

@@ -12,7 +12,7 @@ import { initial, summarize, transition, view } from "../.github/extensions/comp
 import { databasePath, legacyDatabase, stateDirectory } from "../.github/extensions/completion/paths.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
-import plugin, { run } from "../opencode/plugin.mjs";
+import plugin, { continueSession, run } from "../opencode/plugin.mjs";
 import { createService } from "../openchamber/service.mjs";
 
 const now = "2026-01-01T00:00:00Z";
@@ -279,11 +279,12 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     assert.equal((await call("/completion/ses_unknown")).status, 404);
     assert.equal((await call("/completion/ses_broken")).status, 502);
     const empty = await (await call("/completion/ses_known")).json();
-    assert.deepEqual([empty.record, empty.capabilities.continuation], [null, false]);
+    assert.deepEqual([empty.record, empty.capabilities.continuation], [null, true]);
     const post = body => call("/completion/ses_known", { method: "POST", body: JSON.stringify(body) });
-    assert.equal((await post({ op: "automatic", enabled: true, expectedRevision: 0, reason: "x" })).status, 400);
     const saved = await (await post({ op: "status", status: "From the panel", expectedRevision: 0, reason: "User note" })).json();
     assert.equal(saved.record.status, "From the panel");
+    const enabled = await (await post({ op: "automatic", enabled: true, expectedRevision: 1, reason: "Opt in" })).json();
+    assert.equal(enabled.record.automatic, true);
     assert.equal((await post({ op: "status", status: "Stale", expectedRevision: 0, reason: "x" })).status, 409);
     assert.equal((await call("/completion/ses_known", { method: "POST", body: "{" })).status, 400);
     const history = await (await call("/completion/ses_known/history")).json();
@@ -293,6 +294,41 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     server.close();
     store.close();
   }
+});
+
+test("OpenCode continuation follows successful idle turns with a bounded, deduplicated inbox message", async () => {
+  let record = apply(initial(), { op: "criterion", id: "verify", statement: "Verify the change", local: true, check: "judgment" });
+  const sent = [];
+  const idle = { id: "msg_idle", type: "idle", outcome: "succeeded" };
+  let messages = [{ type: "user" }, idle];
+  const session = { id: "ses_one", time: {}, outcome: "succeeded" };
+  const host = { session: {
+    context: async () => messages, get: async () => session, synthetic: async message => sent.push(message),
+  } };
+  const go = () => continueSession({ store: { read: () => record } }, host, session.id, new AbortController().signal);
+  await go();
+  assert.equal(sent.length, 0);
+  record = apply(record, { op: "automatic", enabled: true }, "user");
+  await go();
+  await go();
+  assert.equal(sent[0].id, sent[1].id);
+  assert.equal(sent[0].sessionID, session.id);
+  assert.equal(sent[0].resume, true);
+  assert.equal(sent[0].delivery, "queue");
+  messages = [...messages, { type: "synthetic", metadata: sent[0].metadata }, { ...idle, id: "msg_next" }];
+  await go();
+  assert.equal(sent.length, 2, "unchanged criteria do not trigger another follow-up");
+  record = apply(record, { op: "verdict", id: "verify", result: "met", criterionRevision: 1, evidence: "Verified" });
+  await go();
+  assert.match(sent[2].text, /record the outcome/);
+  messages = [{ type: "synthetic", metadata: { completionContinuation: ["1", "2", "3", "4"] } }, idle];
+  await go();
+  messages = [{ type: "user" }, { ...idle, outcome: "interrupted" }];
+  await go();
+  messages = [{ type: "user" }, idle];
+  session.time.archived = 10;
+  await go();
+  assert.equal(sent.length, 3);
 });
 
 test("the consumer CLI seeds, looks up and lists records", async () => {

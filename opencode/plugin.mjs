@@ -1,10 +1,12 @@
 // OpenCode v2 server plugin: the completion tools for OpenCode sessions, with session state.
 // OpenCode supplies the host; the store is shared with every other harness on this machine.
 import { CompletionError } from "../.github/extensions/completion/core.mjs";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { SKILL, SKILL_LINE, START_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
+import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 
 export const GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - ${START_LINE}
@@ -12,9 +14,10 @@ export const GUIDE = `Session Completion State is available. Use completion_read
 - Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
 - ${SKILL_LINE}
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
-- Automatic continuation is not available in OpenCode; state what remains when you stop.`;
+- When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn. State what remains when you stop.`;
 const SESSION = /^ses[\w-]{1,160}$/;
 const LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
+const SUCCEEDED = "session.execution.succeeded";
 
 let shared;
 
@@ -44,13 +47,41 @@ export function run(state, name, session, args) {
 
 async function lifecycle(state, host, signal) {
   try {
-    for await (const event of host.event.subscribe({ types: Object.keys(LIFECYCLE), signal })) {
+    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), SUCCEEDED], signal })) {
       const session = event.data?.sessionID;
-      if (typeof session === "string" && SESSION.test(session) && state.store.read(session)) {
+      if (typeof session !== "string" || !SESSION.test(session)) continue;
+      const record = state.store.read(session);
+      if (!record) continue;
+      if (event.type === SUCCEEDED) {
+        state.store.reportSession(session, "opencode", "idle");
+        if (record.automatic && !record.outcome) void continueSession(state, host, session, signal).catch(error => {
+          if (!signal.aborted) process.emitWarning("Completion could not send an OpenCode continuation: " + error.name);
+        });
+      } else {
         state.store.reportSession(session, "opencode", LIFECYCLE[event.type]);
       }
     }
   } catch { /* Tool use still reports active sessions without the event stream. */ }
+}
+
+export async function continueSession(state, host, sessionID, signal) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) };
+  const messages = await host.session.context({ sessionID }, options);
+  const idle = messages.at(-1);
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
+  const input = messages.findLast(message => message.type === "user" || message.type === "synthetic");
+  if (!input) return;
+  const seen = input.type === "synthetic" ? input.metadata?.completionContinuation : undefined;
+  const run = { count: seen?.length ?? 0, seen: seen ?? [] };
+  const session = await host.session.get({ sessionID }, options);
+  if (session.id !== sessionID || session.time.archived !== undefined || session.outcome !== "succeeded") return;
+  const result = stopPolicy(state.store.read(sessionID), run);
+  if (result.kind !== "block") return;
+  // The host deduplicates inbox IDs. Multiple plugin instances observing the same idle message
+  // can only admit one follow-up, and it won't steer another input already in progress.
+  const id = `msg_${createHash("sha256").update(`completion:${sessionID}:${idle.id}`).digest("hex")}`;
+  await host.session.synthetic({ sessionID, id, text: result.reason, description: "Completion continuation",
+    metadata: { completionContinuation: [...run.seen, result.fingerprint] }, delivery: "queue", resume: true }, options);
 }
 
 export default {
