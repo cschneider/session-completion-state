@@ -3,6 +3,25 @@
 **Keep an AI session's goal explicit: what was asked, what must be true to be done, who acts
 next, and how the work ended.**
 
+## Quick install
+
+**OpenChamber:** in **Settings → Extensions → Add extension**, paste
+
+```text
+https://github.com/cschneider/session-completion-state.git#openchamber
+```
+
+and choose **Allow and enable**. New releases are offered as updates on the same page.
+
+**GitHub Copilot:**
+
+```sh
+copilot plugin marketplace add cschneider/session-completion-state
+copilot plugin install session-completion-state@session-completion-state
+```
+
+Details and other options: [Install](#install).
+
 Long-running work waits on reviewers, colleagues and other systems. Somewhere along the way it
 becomes unclear what "done" means, who is on the hook, and whether anything is still open. The
 completion state keeps that explicit for each session, so the user and the agent see the same answer,
