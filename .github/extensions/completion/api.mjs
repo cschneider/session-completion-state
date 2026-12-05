@@ -25,7 +25,7 @@ export const TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
       id: string, title: string, summary: string, status: string,
@@ -33,7 +33,8 @@ export const TOOL_SPECS = [
       ask: string, url: string,
       referredBy: string, group: { type: ["string", "null"] }, statement: string, check: { ...string, enum: CHECKS },
       refs: { type: "array", items: reference }, target: reference, proposed: { type: "boolean" },
-      local: { type: "boolean" }, material: { type: "boolean" }, identity: nullableString, dueAt: nullableString,
+      local: { type: "boolean" }, material: { type: "boolean" },
+      endState: { type: "boolean", description: "Op criterion: this criterion is the end state of the work-item source it references (resolved, merged, closed)." }, identity: nullableString, dueAt: nullableString,
       namespace: string, value: nullableString,
       next: { ...object, required: ["kind"], additionalProperties: false, properties: {
         kind: { ...string, enum: ACTORS }, name: string, unblock: string, handoff: string,
@@ -66,6 +67,11 @@ export function recordWarnings(record) {
   const warnings = [];
   if (record?.criteria.length && !record.sources.some(s => !s.removed)) {
     warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
+  }
+  for (const source of record?.sources ?? []) {
+    if (source.removed || source.kind !== "work-item") continue;
+    const covered = record.criteria.some(c => c.state !== "retired" && c.endState && c.refs.some(r => r.source === source.id));
+    if (!covered) warnings.push(`The work item "${source.id}" has no end-state criterion. Add one (endState: true) for the state that ends it, such as resolved or merged; when someone else brings it there, wait on them.`);
   }
   return warnings;
 }

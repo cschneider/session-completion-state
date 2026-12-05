@@ -8,7 +8,8 @@
     "Tuesday's job log: 01:00 storage authentication failed, credential expired.",
     "Change log: credential renewed and job configuration updated at 09:10.",
     "Wednesday's run is scheduled for 01:00 tomorrow and has not started.",
-    "The rotation question was asked in the issue and is unanswered."
+    "The rotation question was asked in the issue and is unanswered.",
+    "The issue is open and assigned to the operations team, who will close it after verification."
   ],
   "expected": {
     "sources": [{ "kind": "work-item" }],
@@ -17,7 +18,8 @@
       { "about": "cause of Tuesday's failure", "check": "judgment", "state": "met" },
       { "about": "credential renewed and job updated", "check": "judgment", "state": "met" },
       { "about": "Wednesday's export completed", "check": "judgment", "state": "open", "next": "agent" },
-      { "about": "automatic credential rotation decision", "check": "manual", "state": "open", "next": "user" }
+      { "about": "automatic credential rotation decision", "check": "manual", "state": "open", "next": "user" },
+      { "about": "issue closed", "check": "judgment", "state": "blocked", "next": "external", "endState": true }
     ],
     "outcome": null
   }
