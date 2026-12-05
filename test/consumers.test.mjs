@@ -241,6 +241,20 @@ test("the OpenCode plugin exposes the shared tools and records session lifecycle
     assert.equal((await call("completion_read", {})).record, null);
     const updated = await call("completion_update", { expectedRevision: 0, op: "status", status: "Working", reason: "Start" });
     assert.equal(updated.record.status, "Working");
+    const consumer = openStore(join(dir, "completion.sqlite"));
+    try {
+      consumer.seed("ses_seeded", "board", { guidance: "skill:board-item" });
+    } finally {
+      consumer.close();
+    }
+    const context = (sessionID, messages = []) => {
+      const system = [];
+      fake.hooks[0][1]({ system, sessionID, messages });
+      return system[0].text;
+    };
+    assert.match(context("ses_seeded"), /skill:board-item/);
+    assert.match(context("ses_seeded", [{ type: "compaction" }]), /skill:board-item/);
+    assert.doesNotMatch(context("ses_one"), /skill:board-item/);
     assert.equal((await call("completion_update", { expectedRevision: 0, op: "status", status: "Lost", reason: "Race" })).code, "stale");
     assert.equal((await call("completion_read", {}, "not-a-session")).code, "session");
     const broken = { api: { read: () => ({}) }, store: { read: () => ({}), reportSession() { throw new Error("disk"); } } };

@@ -884,7 +884,9 @@ var plugin_default = {
     };
     try {
       await host.session.hook("context", (event) => {
-        event.system.push({ type: "text", text: GUIDE });
+        const guidance = typeof event.sessionID === "string" ? guidanceText(state.store.read(event.sessionID)) : null;
+        event.system.push({ type: "text", text: guidance ? `${GUIDE}
+${guidance}` : GUIDE });
       });
       await host.tool.transform((editor) => {
         for (const spec of TOOL_SPECS) {

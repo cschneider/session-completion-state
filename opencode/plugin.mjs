@@ -3,7 +3,7 @@
 import { CompletionError } from "../.github/extensions/completion/core.mjs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { SKILL, SKILL_LINE, START_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
+import { guidanceText, SKILL, SKILL_LINE, START_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
@@ -99,7 +99,10 @@ export default {
       }
     };
     try {
-      await host.session.hook("context", event => { event.system.push({ type: "text", text: GUIDE }); });
+      await host.session.hook("context", event => {
+        const guidance = typeof event.sessionID === "string" ? guidanceText(state.store.read(event.sessionID)) : null;
+        event.system.push({ type: "text", text: guidance ? `${GUIDE}\n${guidance}` : GUIDE });
+      });
       await host.tool.transform(editor => {
         for (const spec of TOOL_SPECS) {
           editor.add({ name: spec.name, description: spec.description, input: spec.parameters,
