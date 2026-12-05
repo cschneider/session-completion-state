@@ -29,6 +29,8 @@ and dashboards can show many sessions at a glance without reading their conversa
 
 Each session has one completion record:
 
+- **Session goal:** the current objective. To change it, ask the agent to update it with
+  `completion_update` (`op: "goal"`, `goal: "<new objective>"`). Goal sources keep their original asks.
 - **Goal sources:** where the work was asked for, starting with the thread or issue it came from,
   plus sources those refer to.
 - **Completion criteria:** what must be true for the work to be done, which goal source asked for

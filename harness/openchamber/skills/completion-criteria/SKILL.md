@@ -40,6 +40,8 @@ skill that does not mention the record does not make it optional.
 7. **New information reopens the work.** When a source update or the user brings a new in-scope
    question, add a criterion for it. If new evidence calls an existing verdict into question,
    mark that criterion for recheck. Respect explicit user decisions when reopening work.
+   If the user's objective changes, update the displayed goal with `op: "goal"` and the new
+   `goal` text. Keep the initiating source's ask as the original request.
 8. **Record the outcome separately** (`op: "outcome"`), and only when the criteria support it:
    `completed` needs every criterion met or waived. A merged change or a closed ticket is
    evidence for a criterion, not an outcome.

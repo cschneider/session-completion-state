@@ -25,7 +25,8 @@ conversations.
 
 | Term | Meaning |
 |---|---|
-| Completion record | One session's goal sources, completion criteria, status and outcome |
+| Completion record | One session's current goal, goal sources, completion criteria, status and outcome |
+| Session goal | The current objective, which can be updated independently of the source asks |
 | Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
 | Source identity | A provider-stable identity of a goal source, such as an issue's immutable ID, supplied by the session |
 | Initiating source | The goal source the work started from |
@@ -136,6 +137,7 @@ erDiagram
 
     COMPLETION_RECORD {
         string session
+        string goal "optional explicit current objective"
         string status
         string outcome
         map labels "namespaced consumer data"
@@ -263,6 +265,10 @@ scope, handing it off changes the next actor; it does not satisfy the fix criter
 The session formulates criteria from what was asked, whether the ask is local or comes from an
 outside source.
 
+- **The session goal is separate from provenance.** `completion_update` with `op: "goal"`
+  and nonblank `goal` text sets the panel's current objective. It leaves source asks, status,
+  criteria, and the outcome unchanged. Without an explicit goal, the panel uses the active
+  initiating source's ask, then the sole active source's ask, then the sole non-retired criterion.
 - **The initiating source sets the first goals.** When work starts from a thread or an issue, the
   session reads what it asks and creates criteria with references to the relevant anchors.
 - **Goal sources can be added.** A goal source often refers to further work: a thread asks to
@@ -461,7 +467,7 @@ on startup as well as future deadlines while running.
 
 | Actor | Can |
 |---|---|
-| Session model | Add goal sources, propose scopes, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
+| Session model | Set the session goal, add goal sources, propose scopes, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
 | User | Everything the model can, plus set scopes, remove goal sources, waive criteria and override verdicts |
 | Consumer that created the session | Seed the record, own its label namespace and set guidance; never write criteria, verdicts, status or outcomes |
 | Deadline evaluator (Phase 3) | Wake idle sessions with due criteria; never record verdicts |

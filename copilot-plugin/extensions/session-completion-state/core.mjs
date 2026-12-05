@@ -51,6 +51,7 @@ export function view(record, { session, harness = null, sessionState = null, upd
   const pending = record.criteria.filter(unresolved);
   return {
     session, harness, sessionState, updatedAt, revision: record.revision, status: record.status,
+    goal: record.goal ?? null,
     outcome: record.outcome, headline: summary.headline, ready: summary.ready,
     orphaned: sessionState === "archived" && !record.outcome && pending.length > 0,
     labels: record.labels ?? [], guidance: record.guidance ?? null,
@@ -222,6 +223,9 @@ export function transition(previous, input, actor, now) {
       if (input.source !== undefined && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
       break;
     }
+    case "goal":
+      record.goal = text(input.goal, "goal");
+      break;
     case "status":
       record.status = text(input.status, "status");
       break;

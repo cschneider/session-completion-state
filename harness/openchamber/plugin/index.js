@@ -56,6 +56,7 @@ function view(record, { session, harness = null, sessionState = null, updatedAt 
     updatedAt,
     revision: record.revision,
     status: record.status,
+    goal: record.goal ?? null,
     outcome: record.outcome,
     headline: summary.headline,
     ready: summary.ready,
@@ -242,6 +243,9 @@ function transition(previous, input, actor, now) {
       if (input.source !== void 0 && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
       break;
     }
+    case "goal":
+      record.goal = text(input.goal, "goal");
+      break;
     case "status":
       record.status = text(input.status, "status");
       break;
@@ -446,6 +450,7 @@ var string = { type: "string" };
 var strings = { type: "array", items: string };
 var nullableString = { type: ["string", "null"] };
 var AGENT_OPERATIONS = [
+  "goal",
   "status",
   "group",
   "source",
@@ -475,7 +480,7 @@ var TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 },
       op: { ...string, enum: AGENT_OPERATIONS },
@@ -483,6 +488,7 @@ var TOOL_SPECS = [
       id: string,
       title: string,
       summary: string,
+      goal: string,
       status: string,
       kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
       ask: string,
@@ -799,7 +805,7 @@ var SESSION = /^ses[\w-]{1,160}$/;
 var LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.5.1" : null;
+var VERSION = true ? "0.5.2" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {

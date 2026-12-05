@@ -12,7 +12,7 @@ const object = { type: "object" };
 const string = { type: "string" };
 const strings = { type: "array", items: string };
 const nullableString = { type: ["string", "null"] };
-export const AGENT_OPERATIONS = ["status", "group", "source", "identity", "label", "criterion", "wait", "recheck", "withdraw",
+export const AGENT_OPERATIONS = ["goal", "status", "group", "source", "identity", "label", "criterion", "wait", "recheck", "withdraw",
   "retire", "move", "verdict", "outcome", "reopen"];
 const reference = { ...object, required: ["source", "anchor"], additionalProperties: false,
   properties: { source: string, anchor: string, revision: string } };
@@ -25,10 +25,10 @@ export const TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
-      id: string, title: string, summary: string, status: string,
+      id: string, title: string, summary: string, goal: string, status: string,
       kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
       ask: string, url: string,
       referredBy: string, group: { type: ["string", "null"] }, statement: string, check: { ...string, enum: CHECKS },
