@@ -77,7 +77,14 @@ dist/
     └── skills/completion-criteria/
 ```
 
-OpenChamber installs extension and skill together through `contributes.skills`. Copilot installs
+OpenChamber and Copilot are the primary targets; each installs extension and skill together from
+one artifact. OpenChamber does so through `contributes.skills`: after the one install approval, it
+lists the extension's `plugin/` and `skills/` folders in the OpenCode configuration it manages, and
+disabling or removing the extension withdraws both without restarting OpenCode.
+
+Standalone OpenCode, without OpenChamber, uses the same archive with no installer: add the absolute
+paths of its `plugin` folder to `plugins` and of its `skills` folder to `skills` in
+`opencode.json(c)`. Copilot installs
 both from the plugin: a plugin whose `plugin.json` declares `"extensions": "extensions/"` and
 `"skills": "skills/"` loads its extension and registers its skill in one install, in Copilot CLI
 and Desktop. The separate extension archive is no longer published.
