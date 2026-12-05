@@ -90,6 +90,8 @@ test("source identity and the consumer view", () => {
   assert.equal(v.nextActors[0].kind, "user");
   assert.equal(v.sources[0].identity, "tracker:1001");
   assert.equal(view(r, { session: "s" }).orphaned, false);
+  r = apply(r, { op: "identity", source: "issue", identity: "tracker:1002" });
+  assert.equal(r.sources[0].identity, "tracker:1002");
   r = apply(r, { op: "identity", id: "issue", identity: null });
   assert.equal(r.sources[0].identity, null);
   r = apply(r, { op: "remove-source", id: "issue" }, "user");
@@ -185,8 +187,10 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
   const store = openStore(":memory:");
   try {
     const binding = adapter(store, () => "current", () => {});
-    assert.equal(binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }), undefined);
-    assert.match(binding.hooks.onSessionStart({ sessionId: "current", source: "new" }).additionalContext, /completion-criteria/);
+    assert.match(binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }).additionalContext, /before your first investigation step/);
+    const start = binding.hooks.onSessionStart({ sessionId: "current", source: "new" }).additionalContext;
+    assert.match(start, /completion-criteria/);
+    assert.match(start, /before your first investigation step/);
     assert.equal(store.changes().length, 0, "sessions without a record are not reported");
     store.seed("current", "board", { guidance: "skill:board-item" }, now);
     const context = binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }).additionalContext;

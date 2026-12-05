@@ -1,6 +1,6 @@
 ---
 name: completion-criteria
-description: Keep a session's completion record useful. Use whenever you create or update completion criteria, link goal sources, record verdicts or decide who acts next with completion_read and completion_update.
+description: Keep a session's completion record useful. Use at the start of every task, before the first investigation step or change, and whenever you create or update completion criteria, link goal sources, record verdicts or decide who acts next with completion_read and completion_update.
 ---
 
 # Completion criteria
@@ -8,6 +8,10 @@ description: Keep a session's completion record useful. Use whenever you create 
 The completion record says what must be true for this session's work to be done, which source
 asked for it, who acts next, and how the work ended. These rules keep it accurate. Read the record
 with `completion_read` before changing it, and pass its current `revision` as `expectedRevision`.
+
+**Start the record with the task.** As soon as the user gives you work, before the first
+investigation step or change, link its source and add the initial criteria. A playbook or task
+skill that does not mention the record does not make it optional.
 
 ## Rules
 

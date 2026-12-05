@@ -1,5 +1,5 @@
 import { requireThat } from "./core.mjs";
-import { guidanceText, sessionApi, SKILL_LINE, TOOL_SPECS } from "./api.mjs";
+import { guidanceText, sessionApi, SKILL_LINE, START_LINE, TOOL_SPECS } from "./api.mjs";
 import { stopPolicy } from "./stop.mjs";
 
 export function adapter(store, sessionId, notify, { setupWarning = null } = {}) {
@@ -26,7 +26,7 @@ export function adapter(store, sessionId, notify, { setupWarning = null } = {}) 
     if (!id || id !== sessionId()) return undefined;
     report(id, "active");
     const record = store.read(id);
-    if (!record && !always) return undefined;
+    if (!record) return { additionalContext: [START_LINE, SKILL_LINE].join("\n") };
     return { additionalContext: [SKILL_LINE, guidanceText(record)].filter(Boolean).join("\n") };
   }
   let run = { count: 0, seen: [] };
