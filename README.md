@@ -45,10 +45,14 @@ machine.
   `~/.copilot/extensions/completion`, remove that folder
   (`rm -rf ~/.copilot/extensions/completion`); until then the plugin stays inactive and logs a
   warning, and the old copy keeps serving the tools. Records are kept either way.
-- **OpenChamber:** download `openchamber-extension.zip` and `SHA256SUMS` from a
-  [release](https://github.com/cschneider/session-completion-state/releases), compare
-  `shasum -a 256 openchamber-extension.zip` with its line, add the archive in
-  **Settings → Extensions**, and approve its OpenCode plugin, skills and panel service.
+- **OpenChamber:** in **Settings → Extensions**, add from Git
+  `https://github.com/cschneider/session-completion-state.git` with branch `openchamber`, and
+  approve its OpenCode plugin, skills and panel service. Every release publishes the built
+  extension to that branch, so OpenChamber offers each new version as an update there. To install
+  a pinned release instead, add `openchamber-extension.zip` from a
+  [release](https://github.com/cschneider/session-completion-state/releases) after comparing
+  `shasum -a 256 openchamber-extension.zip` with its line in `SHA256SUMS`; a ZIP install is not
+  updated.
   OpenChamber loads the plugin and the skill into the OpenCode it manages; the **Completion**
   panel shows the current chat's record. Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
 - **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
