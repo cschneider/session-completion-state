@@ -10,7 +10,7 @@ let projectId = "";
 let requestVersion = 0;
 let refreshing = false;
 let visibleRecords = [];
-let facetControls = [];
+let facetMenus = [];
 let hasSnapshot = false;
 let displayed = "";
 let projectsSubscribed = false;
@@ -32,9 +32,7 @@ function showError(message) {
 function selected() {
   const values = Object.create(null);
   for (const [key, encoded] of new URLSearchParams(location.hash.slice(1))) {
-    if (encoded === "missing" || encoded.startsWith("value:")) {
-      (values[key] ??= []).push(encoded === "missing" ? null : encoded.slice(6));
-    }
+    if (encoded.startsWith("value:")) (values[key] ??= []).push(encoded.slice(6));
   }
   return values;
 }
@@ -43,54 +41,121 @@ function saveSelection(selection) {
   selectionChanged = true;
   const params = new URLSearchParams();
   for (const [key, values] of Object.entries(selection)) {
-    for (const value of values) params.append(key, value === null ? "missing" : `value:${value}`);
+    for (const value of values) params.append(key, `value:${value}`);
   }
   location.hash = params.toString();
 }
 
-function renderFacets(records) {
-  facetControls = [];
-  const fields = facets(records).map(({ key, label, values }) => {
-    const field = node("fieldset");
-    field.append(node("legend", label));
-    for (const { value, count } of values) {
-      const option = node("label");
-      const input = node("input");
-      input.type = "checkbox";
-      facetControls.push({ key, value, input });
-      input.addEventListener("change", () => {
-        const selection = selected();
-        const choices = new Set(selection[key]);
-        if (input.checked) choices.add(value);
-        else choices.delete(value);
-        selection[key] = [...choices];
-        saveSelection(selection);
-      });
-      option.append(input, node("span", `${facetValue(key, value)} (${count})`));
-      field.append(option);
-    }
-    return field;
-  });
-  $("facets").replaceChildren(...fields);
+function selectValue(key, value, checked) {
+  const selection = selected();
+  const choices = new Set(selection[key]);
+  if (checked) choices.add(value);
+  else choices.delete(value);
+  selection[key] = [...choices];
+  saveSelection(selection);
 }
 
-function renderCard(view) {
-  const { session, title, meta, badges, url } = card(view);
-  const entry = node("article");
-  const open = node("button", title, "card-title");
+const menuKey = key => key.includes("/") ? "labels" : key;
+
+function renderFacets(records) {
+  facetMenus = facets(records).map(({ key, label, groups }) => {
+    const dropdown = node("details", "", "facet");
+    const summary = node("summary", label);
+    const menu = node("div", "", "facet-options");
+    const options = [];
+    for (const group of groups) {
+      const field = node("fieldset");
+      const legend = node("legend", key === "labels" ? group.key : label);
+      if (key !== "labels") legend.className = "visually-hidden";
+      field.append(legend);
+      for (const { value, count } of group.values) {
+        const option = node("label");
+        const input = node("input");
+        input.type = "checkbox";
+        options.push({ key: group.key, value, input });
+        input.addEventListener("change", () => selectValue(group.key, value, input.checked));
+        option.append(input, node("span", `${facetValue(group.key, value)} (${count})`));
+        field.append(option);
+      }
+      menu.append(field);
+    }
+    dropdown.append(summary, menu);
+    return { key, label, dropdown, summary, options };
+  });
+  $("facets").replaceChildren(...facetMenus.map(({ dropdown }) => dropdown));
+}
+
+function renderSelection(selection) {
+  const active = Object.entries(selection).flatMap(([key, values]) => values.map(value => ({ key, value })));
+  for (const { key, label, summary, options } of facetMenus) {
+    const choices = active.filter(choice => menuKey(choice.key) === key);
+    const suffix = choices.length === 1 ? facetValue(choices[0].key, choices[0].value) : choices.length;
+    summary.textContent = choices.length ? `${label} · ${suffix}` : label;
+    summary.title = summary.textContent;
+    for (const { key, value, input } of options) input.checked = selection[key]?.includes(value) ?? false;
+  }
+  const chips = $("chips");
+  const focusedIndex = Array.from(chips.children).indexOf(document.activeElement);
+  const focusedMenu = document.activeElement?.dataset.menu;
+  const labels = { source: "Source", where: "Where", state: "State" };
+  chips.replaceChildren(...active.map(({ key, value }) => {
+    const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
+    const chip = node("button", `${text} ✕`, "chip");
+    chip.type = "button";
+    chip.title = text;
+    chip.setAttribute("aria-label", `Remove ${text} filter`);
+    chip.dataset.menu = menuKey(key);
+    chip.addEventListener("click", () => selectValue(key, value, false));
+    return chip;
+  }));
+  $("clear").hidden = !active.length;
+  $("filters").hidden = !facetMenus.length && !active.length;
+  if (focusedIndex >= 0 || (document.activeElement === $("clear") && !active.length)) {
+    const next = chips.children[focusedIndex] ?? chips.lastElementChild ?? facetMenus.find(menu => menu.key === focusedMenu)?.summary;
+    (next ?? facetMenus[0]?.summary ?? $("refresh")).focus();
+  }
+}
+
+function updateTimes(now = Date.now()) {
+  const units = [[1440, "day"], [60, "hr"], [1, "min"]];
+  for (const time of $("groups").querySelectorAll("time")) {
+    const minutes = Math.max(0, Math.floor((now - Date.parse(time.dateTime)) / 60_000));
+    const unit = units.find(([size]) => minutes >= size);
+    if (!unit) {
+      time.textContent = "just now";
+      continue;
+    }
+    const [size, label] = unit;
+    const count = Math.floor(minutes / size);
+    time.textContent = `${count} ${label}${label === "day" && count !== 1 ? "s" : ""} ago`;
+  }
+}
+
+function renderRow(view) {
+  const { session, title, meta, badges, url, source: sourceName, updatedAt } = card(view);
+  const entry = node("article", "", "record-row");
+  const tag = node("span", sourceName, "source-tag");
+  const text = node("div", "", "record-text");
+  const open = node("button", title, "record-title");
   open.type = "button";
   open.title = title;
   open.addEventListener("click", () => host.openSession(session).catch(error => showError(error.message)));
   const heading = node("h3");
   heading.append(open);
-  entry.append(heading);
+  text.append(heading);
   if (meta) {
     const line = node("p", meta, "meta");
     line.title = meta;
-    entry.append(line);
+    text.append(line);
   }
   const footer = node("footer");
   for (const badge of badges) footer.append(node("span", badge, "badge"));
+  if (Number.isFinite(Date.parse(updatedAt))) {
+    const time = node("time");
+    time.dateTime = new Date(updatedAt).toISOString();
+    time.title = new Date(updatedAt).toLocaleString();
+    footer.append(time);
+  }
   const source = URL.parse(url);
   if (source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password) {
     const link = node("a", "source");
@@ -103,32 +168,34 @@ function renderCard(view) {
     });
     footer.append(link);
   }
-  if (footer.childNodes.length) entry.append(footer);
+  entry.append(tag, text, footer);
   return entry;
 }
 
 function renderResults() {
   const selection = selected();
-  const filtering = Object.keys(selection).length > 0;
-  for (const { key, value, input } of facetControls) input.checked = selection[key]?.includes(value) ?? false;
-  $("clear").hidden = !filtering;
-  $("filters").hidden = !facetControls.length && !filtering;
+  renderSelection(selection);
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
   for (const [key, views] of Object.entries(grouped)) {
-    $(key).replaceChildren(...(views.length ? views.map(renderCard) : [node("p", "No records", "meta")]));
+    $(key).replaceChildren(...(views.length ? views.map(renderRow) : [node("p", "No records", "meta")]));
+    const suffix = key === "resolved" ? " · last 7 days" : "";
+    $(`${key}-heading`).textContent = `${columns[key]} · ${views.length}${suffix}`;
   }
-  $("resolved-heading").textContent = `Resolved (${grouped.resolved.length}) · last 7 days`;
-  $("columns").hidden = !hasSnapshot;
+  updateTimes();
+  $("groups").hidden = !hasSnapshot;
 }
 
 function setRecords(records) {
   visibleRecords = recent(records);
   // A terminal record can age off the board even if every record is unchanged.
-  const snapshot = JSON.stringify([records, visibleRecords.map(view => view.session)]);
-  if (displayed === snapshot) return;
+  const snapshot = JSON.stringify(visibleRecords);
+  if (displayed === snapshot) {
+    updateTimes();
+    return;
+  }
   displayed = snapshot;
-  renderFacets(records);
+  renderFacets(visibleRecords);
   renderResults();
 }
 
@@ -162,7 +229,7 @@ async function refresh() {
       if (version !== requestVersion) return;
     }
     hasSnapshot = state === "ready" || sessions.length > 0;
-    $("columns").hidden = !hasSnapshot;
+    $("groups").hidden = !hasSnapshot;
     setRecords(views);
     status.textContent = {
       error: "Some sessions could not be loaded.",
@@ -185,7 +252,7 @@ function selectProject(id) {
   refreshing = false;
   hasSnapshot = false;
   $("refresh").disabled = !id;
-  $("columns").hidden = true;
+  $("groups").hidden = true;
   $("resolved-heading").closest("details").open = false;
   setRecords([]);
   if (id) void refresh();
@@ -196,6 +263,21 @@ $("refresh").addEventListener("click", refresh);
 $("clear").addEventListener("click", event => {
   event.preventDefault();
   saveSelection({});
+  (facetMenus[0]?.summary ?? $("refresh")).focus();
+});
+document.addEventListener("click", event => {
+  for (const { dropdown } of facetMenus) {
+    if (!dropdown.contains(event.target)) dropdown.open = false;
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  const menu = facetMenus.find(({ dropdown }) => dropdown.open);
+  if (menu) {
+    event.preventDefault();
+    menu.dropdown.open = false;
+    menu.summary.focus();
+  }
 });
 window.addEventListener("hashchange", () => {
   selectionChanged = true;
@@ -231,7 +313,9 @@ host.onReady(({ theme, directory, features }) => {
 });
 
 const timer = setInterval(() => {
-  if (!document.hidden && !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void refresh();
+  if (!document.hidden && !$("filters").contains(document.activeElement) &&
+      !facetMenus.some(({ dropdown }) => dropdown.open) &&
+      !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void refresh();
 }, 10_000);
 window.addEventListener("pagehide", () => {
   clearInterval(timer);

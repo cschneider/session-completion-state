@@ -1584,6 +1584,15 @@
     "waiting-on-others": "Waiting on others",
     resolved: "Resolved"
   };
+  var sourceNames = /* @__PURE__ */ new Map([
+    ["jira", "Jira"],
+    ["slack", "Slack"],
+    ["github-pr", "GitHub PR"],
+    ["github-issue", "GitHub issue"],
+    ["other", "Other"],
+    ["none", "No source"]
+  ]);
+  var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
     return view.headline === "waiting-on-others" ? "waiting-on-others" : "needs-action";
@@ -1627,8 +1636,16 @@
     return { url, type: "other" };
   }
   function card(view) {
-    const { url, label } = sourceInfo(view);
-    const state = classify(view);
+    const { url, label, type } = sourceInfo(view);
+    const goal = titleText(view.goal, view.session);
+    const status2 = titleText(view.status, view.session);
+    const firstSentence = sentences.segment(status2).containing(0)?.segment.trim() ?? "";
+    const updated = Date.parse(view.updatedAt);
+    const date = Number.isFinite(updated) ? new Date(updated).toISOString().slice(0, 10) : "";
+    const fallback = titleText(firstSentence, view.session);
+    const characters = [...fallback];
+    const shortStatus = characters.length > 120 ? `${characters.slice(0, 119).join("").trimEnd()}\u2026` : fallback;
+    const title = goal || shortStatus || ["Untitled session", date].filter(Boolean).join(" \xB7 ");
     const actor = view.nextActors?.find((next) => next.kind === "external");
     const waiting = actor?.unblock || actor?.name;
     const badges = [];
@@ -1636,11 +1653,17 @@
     if (view.orphaned) badges.push("archived with open work");
     return {
       session: view.session,
-      title: view.goal ? [label, view.goal].filter(Boolean).join(" \u2014 ") : url || view.session,
-      meta: state === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : state === "needs-action" ? view.status : void 0,
+      title: [label, title].filter(Boolean).join(" \xB7 "),
+      meta: classify(view) === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
+      source: type === "none" ? void 0 : facetValue("source", type),
+      updatedAt: view.updatedAt,
       badges,
       url
     };
+  }
+  function titleText(text, session) {
+    const value = text?.trim() ?? "";
+    return value === session || /^ses_\S+$|^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(value) ? "" : value;
   }
   var groupKey = (label) => `${label.namespace}/${label.id}`;
   function valuesFor(view) {
@@ -1651,7 +1674,7 @@
     return values;
   }
   function facets(views) {
-    const entries = /* @__PURE__ */ new Map([["source", /* @__PURE__ */ new Map()], ["where", /* @__PURE__ */ new Map()]]);
+    const entries = /* @__PURE__ */ new Map();
     for (const view of views) {
       for (const [key, value] of valuesFor(view)) {
         if (!entries.has(key)) entries.set(key, /* @__PURE__ */ new Map());
@@ -1659,28 +1682,30 @@
         counts.set(value, (counts.get(value) ?? 0) + 1);
       }
     }
-    const labels = [...entries.keys()].filter((key) => key.includes("/")).sort();
-    return ["source", "where", ...labels, "state"].flatMap((key) => {
-      const counts = entries.get(key) ?? /* @__PURE__ */ new Map();
-      if (key.includes("/")) {
-        const missing = views.length - [...counts.values()].reduce((total, count) => total + count, 0);
-        if (missing) counts.set(null, missing);
-      }
-      if (counts.size < 2) return [];
-      const values = [...counts].map(([value, count]) => ({ value, count }));
+    const valuesForKey = (key) => {
+      const values = [...entries.get(key) ?? []].map(([value, count]) => ({ value, count }));
       values.sort((a, b) => b.count - a.count || facetValue(key, a.value).localeCompare(facetValue(key, b.value)));
-      return [{ key, label: { source: "Source", where: "Where", state: "State" }[key] ?? key, values }];
-    });
+      return values;
+    };
+    const labelKeys = [...entries.keys()].filter((key) => key.includes("/")).sort();
+    const menus = [
+      { key: "source", label: "Source", groups: [{ key: "source", values: valuesForKey("source") }] },
+      { key: "where", label: "Where", groups: [{ key: "where", values: valuesForKey("where") }] },
+      { key: "labels", label: "Labels", groups: labelKeys.map((key) => ({ key, values: valuesForKey(key) })) },
+      { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] }
+    ];
+    return menus.filter(({ groups }) => groups.reduce((count, group) => count + group.values.length, 0) >= 2);
   }
   function facetValue(key, value) {
-    return key === "state" ? columns[value] : value ?? "not set";
+    if (key === "source") return sourceNames.get(value) ?? value;
+    return key === "state" ? columns[value] ?? value : value;
   }
   function filter(views, selected2 = {}) {
     const active = Object.entries(selected2).filter(([, values]) => values.length > 0);
     if (!active.length) return views;
     return views.filter((view) => {
       const values = valuesFor(view);
-      return active.every(([key, choices]) => choices.includes(values.get(key) ?? (key.includes("/") ? null : void 0)));
+      return active.every(([key, choices]) => values.has(key) && choices.includes(values.get(key)));
     });
   }
 
@@ -1694,7 +1719,7 @@
   var requestVersion = 0;
   var refreshing = false;
   var visibleRecords = [];
-  var facetControls = [];
+  var facetMenus = [];
   var hasSnapshot = false;
   var displayed = "";
   var projectsSubscribed = false;
@@ -1713,9 +1738,7 @@
   function selected() {
     const values = /* @__PURE__ */ Object.create(null);
     for (const [key, encoded] of new URLSearchParams(location.hash.slice(1))) {
-      if (encoded === "missing" || encoded.startsWith("value:")) {
-        (values[key] ??= []).push(encoded === "missing" ? null : encoded.slice(6));
-      }
+      if (encoded.startsWith("value:")) (values[key] ??= []).push(encoded.slice(6));
     }
     return values;
   }
@@ -1723,52 +1746,115 @@
     selectionChanged = true;
     const params = new URLSearchParams();
     for (const [key, values] of Object.entries(selection)) {
-      for (const value of values) params.append(key, value === null ? "missing" : `value:${value}`);
+      for (const value of values) params.append(key, `value:${value}`);
     }
     location.hash = params.toString();
   }
-  function renderFacets(records) {
-    facetControls = [];
-    const fields = facets(records).map(({ key, label, values }) => {
-      const field = node("fieldset");
-      field.append(node("legend", label));
-      for (const { value, count } of values) {
-        const option = node("label");
-        const input = node("input");
-        input.type = "checkbox";
-        facetControls.push({ key, value, input });
-        input.addEventListener("change", () => {
-          const selection = selected();
-          const choices = new Set(selection[key]);
-          if (input.checked) choices.add(value);
-          else choices.delete(value);
-          selection[key] = [...choices];
-          saveSelection(selection);
-        });
-        option.append(input, node("span", `${facetValue(key, value)} (${count})`));
-        field.append(option);
-      }
-      return field;
-    });
-    $("facets").replaceChildren(...fields);
+  function selectValue(key, value, checked) {
+    const selection = selected();
+    const choices = new Set(selection[key]);
+    if (checked) choices.add(value);
+    else choices.delete(value);
+    selection[key] = [...choices];
+    saveSelection(selection);
   }
-  function renderCard(view) {
-    const { session, title, meta, badges, url } = card(view);
-    const entry = node("article");
-    const open = node("button", title, "card-title");
+  var menuKey = (key) => key.includes("/") ? "labels" : key;
+  function renderFacets(records) {
+    facetMenus = facets(records).map(({ key, label, groups }) => {
+      const dropdown = node("details", "", "facet");
+      const summary = node("summary", label);
+      const menu = node("div", "", "facet-options");
+      const options = [];
+      for (const group of groups) {
+        const field = node("fieldset");
+        const legend = node("legend", key === "labels" ? group.key : label);
+        if (key !== "labels") legend.className = "visually-hidden";
+        field.append(legend);
+        for (const { value, count } of group.values) {
+          const option = node("label");
+          const input = node("input");
+          input.type = "checkbox";
+          options.push({ key: group.key, value, input });
+          input.addEventListener("change", () => selectValue(group.key, value, input.checked));
+          option.append(input, node("span", `${facetValue(group.key, value)} (${count})`));
+          field.append(option);
+        }
+        menu.append(field);
+      }
+      dropdown.append(summary, menu);
+      return { key, label, dropdown, summary, options };
+    });
+    $("facets").replaceChildren(...facetMenus.map(({ dropdown }) => dropdown));
+  }
+  function renderSelection(selection) {
+    const active = Object.entries(selection).flatMap(([key, values]) => values.map((value) => ({ key, value })));
+    for (const { key, label, summary, options } of facetMenus) {
+      const choices = active.filter((choice) => menuKey(choice.key) === key);
+      const suffix = choices.length === 1 ? facetValue(choices[0].key, choices[0].value) : choices.length;
+      summary.textContent = choices.length ? `${label} \xB7 ${suffix}` : label;
+      summary.title = summary.textContent;
+      for (const { key: key2, value, input } of options) input.checked = selection[key2]?.includes(value) ?? false;
+    }
+    const chips = $("chips");
+    const focusedIndex = Array.from(chips.children).indexOf(document.activeElement);
+    const focusedMenu = document.activeElement?.dataset.menu;
+    const labels = { source: "Source", where: "Where", state: "State" };
+    chips.replaceChildren(...active.map(({ key, value }) => {
+      const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
+      const chip = node("button", `${text} \u2715`, "chip");
+      chip.type = "button";
+      chip.title = text;
+      chip.setAttribute("aria-label", `Remove ${text} filter`);
+      chip.dataset.menu = menuKey(key);
+      chip.addEventListener("click", () => selectValue(key, value, false));
+      return chip;
+    }));
+    $("clear").hidden = !active.length;
+    $("filters").hidden = !facetMenus.length && !active.length;
+    if (focusedIndex >= 0 || document.activeElement === $("clear") && !active.length) {
+      const next = chips.children[focusedIndex] ?? chips.lastElementChild ?? facetMenus.find((menu) => menu.key === focusedMenu)?.summary;
+      (next ?? facetMenus[0]?.summary ?? $("refresh")).focus();
+    }
+  }
+  function updateTimes(now = Date.now()) {
+    const units = [[1440, "day"], [60, "hr"], [1, "min"]];
+    for (const time of $("groups").querySelectorAll("time")) {
+      const minutes = Math.max(0, Math.floor((now - Date.parse(time.dateTime)) / 6e4));
+      const unit = units.find(([size2]) => minutes >= size2);
+      if (!unit) {
+        time.textContent = "just now";
+        continue;
+      }
+      const [size, label] = unit;
+      const count = Math.floor(minutes / size);
+      time.textContent = `${count} ${label}${label === "day" && count !== 1 ? "s" : ""} ago`;
+    }
+  }
+  function renderRow(view) {
+    const { session, title, meta, badges, url, source: sourceName, updatedAt } = card(view);
+    const entry = node("article", "", "record-row");
+    const tag = node("span", sourceName, "source-tag");
+    const text = node("div", "", "record-text");
+    const open = node("button", title, "record-title");
     open.type = "button";
     open.title = title;
     open.addEventListener("click", () => host.openSession(session).catch((error) => showError(error.message)));
     const heading = node("h3");
     heading.append(open);
-    entry.append(heading);
+    text.append(heading);
     if (meta) {
       const line = node("p", meta, "meta");
       line.title = meta;
-      entry.append(line);
+      text.append(line);
     }
     const footer = node("footer");
     for (const badge of badges) footer.append(node("span", badge, "badge"));
+    if (Number.isFinite(Date.parse(updatedAt))) {
+      const time = node("time");
+      time.dateTime = new Date(updatedAt).toISOString();
+      time.title = new Date(updatedAt).toLocaleString();
+      footer.append(time);
+    }
     const source = URL.parse(url);
     if (source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password) {
       const link = node("a", "source");
@@ -1781,29 +1867,31 @@
       });
       footer.append(link);
     }
-    if (footer.childNodes.length) entry.append(footer);
+    entry.append(tag, text, footer);
     return entry;
   }
   function renderResults() {
     const selection = selected();
-    const filtering = Object.keys(selection).length > 0;
-    for (const { key, value, input } of facetControls) input.checked = selection[key]?.includes(value) ?? false;
-    $("clear").hidden = !filtering;
-    $("filters").hidden = !facetControls.length && !filtering;
+    renderSelection(selection);
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
     for (const [key, views] of Object.entries(grouped)) {
-      $(key).replaceChildren(...views.length ? views.map(renderCard) : [node("p", "No records", "meta")]);
+      $(key).replaceChildren(...views.length ? views.map(renderRow) : [node("p", "No records", "meta")]);
+      const suffix = key === "resolved" ? " \xB7 last 7 days" : "";
+      $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }
-    $("resolved-heading").textContent = `Resolved (${grouped.resolved.length}) \xB7 last 7 days`;
-    $("columns").hidden = !hasSnapshot;
+    updateTimes();
+    $("groups").hidden = !hasSnapshot;
   }
   function setRecords(records) {
     visibleRecords = recent(records);
-    const snapshot = JSON.stringify([records, visibleRecords.map((view) => view.session)]);
-    if (displayed === snapshot) return;
+    const snapshot = JSON.stringify(visibleRecords);
+    if (displayed === snapshot) {
+      updateTimes();
+      return;
+    }
     displayed = snapshot;
-    renderFacets(records);
+    renderFacets(visibleRecords);
     renderResults();
   }
   async function readBatch(sessions) {
@@ -1834,7 +1922,7 @@
         if (version !== requestVersion) return;
       }
       hasSnapshot = state === "ready" || sessions.length > 0;
-      $("columns").hidden = !hasSnapshot;
+      $("groups").hidden = !hasSnapshot;
       setRecords(views);
       status.textContent = {
         error: "Some sessions could not be loaded.",
@@ -1856,7 +1944,7 @@
     refreshing = false;
     hasSnapshot = false;
     $("refresh").disabled = !id;
-    $("columns").hidden = true;
+    $("groups").hidden = true;
     $("resolved-heading").closest("details").open = false;
     setRecords([]);
     if (id) void refresh();
@@ -1866,6 +1954,21 @@
   $("clear").addEventListener("click", (event) => {
     event.preventDefault();
     saveSelection({});
+    (facetMenus[0]?.summary ?? $("refresh")).focus();
+  });
+  document.addEventListener("click", (event) => {
+    for (const { dropdown } of facetMenus) {
+      if (!dropdown.contains(event.target)) dropdown.open = false;
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const menu = facetMenus.find(({ dropdown }) => dropdown.open);
+    if (menu) {
+      event.preventDefault();
+      menu.dropdown.open = false;
+      menu.summary.focus();
+    }
   });
   window.addEventListener("hashchange", () => {
     selectionChanged = true;
@@ -1900,7 +2003,7 @@
     });
   });
   var timer = setInterval(() => {
-    if (!document.hidden && !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void refresh();
+    if (!document.hidden && !$("filters").contains(document.activeElement) && !facetMenus.some(({ dropdown }) => dropdown.open) && !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void refresh();
   }, 1e4);
   window.addEventListener("pagehide", () => {
     clearInterval(timer);
