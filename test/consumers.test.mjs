@@ -375,6 +375,43 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
   }
 });
 
+test("the OpenChamber overview reads only requested local records and requires authentication", async () => {
+  const store = openStore(":memory:");
+  for (const session of ["ses_one", "ses_two"]) {
+    sessionApi(store).update(session, { op: "status", status: session, expectedRevision: 0, reason: "Test record" }, "agent");
+  }
+  let upstreamReads = 0;
+  const server = createService({ token: "secret", upstream: "http://127.0.0.1:1", store,
+    fetch: async () => { upstreamReads++; throw new Error("Unexpected session verification"); } });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/overview`;
+  const headers = { authorization: "Bearer secret" };
+  const post = value => globalThis.fetch(url, { headers, method: "POST", body: value });
+  try {
+    assert.equal((await globalThis.fetch(url, { method: "POST", body: "{}" })).status, 401);
+    assert.equal((await globalThis.fetch(url, { headers })).status, 404);
+    const response = await post(JSON.stringify({ sessions: ["ses_one", "ses_missing", "ses_one"] }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { records: [store.view("ses_one")] });
+    assert.deepEqual(await (await post('{"sessions":[]}')).json(), { records: [] });
+
+    const longest = `ses_${"a".repeat(159)}`;
+    const full = await post(JSON.stringify({ sessions: Array(500).fill(longest) }));
+    assert.equal(full.status, 200);
+    assert.deepEqual(await full.json(), { records: [] });
+    for (const invalid of ["{", "null", "[]", "{}", '{"sessions":"ses_one"}', '{"sessions":[null]}',
+      '{"sessions":["ses_one","../invalid"]}', '{"sessions":["ses_one\\n"]}',
+      JSON.stringify({ sessions: [`${longest}a`] }),
+      JSON.stringify({ sessions: Array(501).fill("ses_one") }), " ".repeat(96 * 1024 + 1)]) {
+      assert.equal((await post(invalid)).status, 400);
+    }
+    assert.equal(upstreamReads, 0);
+  } finally {
+    server.close();
+    store.close();
+  }
+});
+
 test("OpenCode continuation follows successful idle turns with a bounded, deduplicated inbox message", async () => {
   let record = apply(initial(), { op: "criterion", id: "verify", statement: "Verify the change", local: true, check: "judgment" });
   const sent = [];
@@ -491,11 +528,19 @@ test("every packaged copy of the skill matches the source", async () => {
   for (const file of ["extensions/session-completion-state/version.json", "skills/completion-criteria/version.json"]) {
     assert.equal(JSON.parse(await readFile(`copilot-plugin/${file}`, "utf8")).version, version);
   }
-  const { skills, opencodePlugin, panel, service } = openchamber.contributes;
+  const { skills, opencodePlugin, panel, page, service, capabilities } = openchamber.contributes;
   assert.equal(await readFile(`${skills}/completion-criteria/SKILL.md`, "utf8"), expected);
   assert.equal(JSON.parse(await readFile(`${skills}/completion-criteria/version.json`, "utf8")).version, version);
   assert.equal(JSON.parse(await readFile(`${opencodePlugin}/package.json`, "utf8")).version, version);
   await Promise.all([panel.entry, service.entry].map(file => readFile(file)));
+  assert.ok(capabilities.includes("sessions"));
+  assert.equal(page.title, "Completion overview");
+  const html = await readFile(page.entry, "utf8");
+  const assets = [...html.matchAll(/(?:src|href)="(overview\.(?:js|css))"/g)].map(([, asset]) => asset);
+  assert.deepEqual(assets.sort(), ["overview.css", "overview.js"]);
+  for (const asset of assets) {
+    assert.ok((await readFile(new URL(asset, new URL(`../${page.entry}`, import.meta.url)))).length);
+  }
   const market = JSON.parse(await readFile(".github/plugin/marketplace.json", "utf8"));
   assert.deepEqual(market.plugins.map(({ name, source }) => [name, source.ref, source.path]), [
     ["session-completion-state", "release", "copilot-plugin"],

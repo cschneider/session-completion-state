@@ -31,6 +31,14 @@
         "entry": "harness/openchamber/panel/index.html",
         "mobile": true
       },
+      "page": {
+        "entry": "harness/openchamber/overview/index.html",
+        "title": "Completion overview",
+        "mobile": true
+      },
+      "capabilities": [
+        "sessions"
+      ],
       "service": {
         "entry": "harness/openchamber/service/main.mjs",
         "runtime": "host",
