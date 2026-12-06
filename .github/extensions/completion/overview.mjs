@@ -4,6 +4,7 @@ export const columns = {
   "needs-action": "Needs action",
   "waiting-on-others": "Waiting on others",
   resolved: "Resolved",
+  archived: "Archived with open work",
 };
 const sourceNames = new Map([
   ["jira", "Jira"], ["slack", "Slack"], ["github-pr", "GitHub PR"],
@@ -13,6 +14,7 @@ const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
 export function classify(view) {
   if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
+  if (view.orphaned) return "archived";
   return view.headline === "waiting-on-others" ? "waiting-on-others" : "needs-action";
 }
 
@@ -69,7 +71,6 @@ export function card(view) {
   const waiting = actor?.unblock || actor?.name;
   const badges = [];
   if (view.overdue?.length) badges.push("overdue");
-  if (view.orphaned) badges.push("archived with open work");
   return {
     session: view.session,
     title: [label, title].filter(Boolean).join(" · "),
@@ -96,9 +97,13 @@ function valuesFor(view) {
   return values;
 }
 
-export function facets(views) {
+export function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {} } = {}) {
   const entries = new Map();
+  for (const [key, values] of Object.entries(selected)) {
+    if (values.length) entries.set(key, new Map(values.map(value => [value, 0])));
+  }
   for (const view of views) {
+    if (!visibleGroups.has(classify(view))) continue;
     for (const [key, value] of valuesFor(view)) {
       if (!entries.has(key)) entries.set(key, new Map());
       const counts = entries.get(key);
@@ -117,7 +122,8 @@ export function facets(views) {
     { key: "labels", label: "Labels", groups: labelKeys.map(key => ({ key, values: valuesForKey(key) })) },
     { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] },
   ];
-  return menus.filter(({ groups }) => groups.reduce((count, group) => count + group.values.length, 0) >= 2);
+  return menus.filter(({ groups }) => groups.some(group => selected[group.key]?.length) ||
+    groups.reduce((count, group) => count + group.values.length, 0) >= 2);
 }
 
 export function facetValue(key, value) {

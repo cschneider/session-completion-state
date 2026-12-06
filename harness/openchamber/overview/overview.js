@@ -1582,7 +1582,8 @@
   var columns = {
     "needs-action": "Needs action",
     "waiting-on-others": "Waiting on others",
-    resolved: "Resolved"
+    resolved: "Resolved",
+    archived: "Archived with open work"
   };
   var sourceNames = /* @__PURE__ */ new Map([
     ["jira", "Jira"],
@@ -1595,6 +1596,7 @@
   var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
+    if (view.orphaned) return "archived";
     return view.headline === "waiting-on-others" ? "waiting-on-others" : "needs-action";
   }
   function recent(views, now = Date.now()) {
@@ -1650,7 +1652,6 @@
     const waiting = actor?.unblock || actor?.name;
     const badges = [];
     if (view.overdue?.length) badges.push("overdue");
-    if (view.orphaned) badges.push("archived with open work");
     return {
       session: view.session,
       title: [label, title].filter(Boolean).join(" \xB7 "),
@@ -1673,9 +1674,13 @@
     for (const label of view.labels ?? []) values.set(groupKey(label), label.value);
     return values;
   }
-  function facets(views) {
+  function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {} } = {}) {
     const entries = /* @__PURE__ */ new Map();
+    for (const [key, values] of Object.entries(selected)) {
+      if (values.length) entries.set(key, new Map(values.map((value) => [value, 0])));
+    }
     for (const view of views) {
+      if (!visibleGroups.has(classify(view))) continue;
       for (const [key, value] of valuesFor(view)) {
         if (!entries.has(key)) entries.set(key, /* @__PURE__ */ new Map());
         const counts = entries.get(key);
@@ -1694,14 +1699,14 @@
       { key: "labels", label: "Labels", groups: labelKeys.map((key) => ({ key, values: valuesForKey(key) })) },
       { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] }
     ];
-    return menus.filter(({ groups }) => groups.reduce((count, group) => count + group.values.length, 0) >= 2);
+    return menus.filter(({ groups }) => groups.some((group) => selected[group.key]?.length) || groups.reduce((count, group) => count + group.values.length, 0) >= 2);
   }
   function facetValue(key, value) {
     if (key === "source") return sourceNames.get(value) ?? value;
     return key === "state" ? columns[value] ?? value : value;
   }
-  function filter(views, selected2 = {}) {
-    const active = Object.entries(selected2).filter(([, values]) => values.length > 0);
+  function filter(views, selected = {}) {
+    const active = Object.entries(selected).filter(([, values]) => values.length > 0);
     if (!active.length) return views;
     return views.filter((view) => {
       const values = valuesFor(view);
@@ -1715,16 +1720,18 @@
   var project = $("project");
   var status = $("status");
   var filterStorageKey = "overview-filters";
+  var collapsibleGroups = new Map(["resolved", "archived"].map((key) => [key, $(key).closest("details")]));
   var projectId = "";
   var requestVersion = 0;
   var refreshing = false;
   var visibleRecords = [];
   var facetMenus = [];
+  var displayedFacets = "";
   var hasSnapshot = false;
   var displayed = "";
   var projectsSubscribed = false;
   var filterStorageOptions;
-  var selectionChanged = false;
+  var preferencesChanged = false;
   function node(tag, text, className) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -1735,32 +1742,42 @@
     $("error").textContent = message;
     $("error").hidden = !message;
   }
-  function selected() {
-    const values = /* @__PURE__ */ Object.create(null);
+  function preferences() {
+    const selection = /* @__PURE__ */ Object.create(null);
+    const expanded = /* @__PURE__ */ new Set();
     for (const [key, encoded] of new URLSearchParams(location.hash.slice(1))) {
-      if (encoded.startsWith("value:")) (values[key] ??= []).push(encoded.slice(6));
+      if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
+      if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
     }
-    return values;
+    return { selection, expanded };
   }
-  function saveSelection(selection) {
-    selectionChanged = true;
+  function savePreferences({ selection, expanded }) {
+    preferencesChanged = true;
     const params = new URLSearchParams();
     for (const [key, values] of Object.entries(selection)) {
       for (const value of values) params.append(key, `value:${value}`);
     }
+    for (const key of expanded) params.append("expanded", key);
     location.hash = params.toString();
   }
   function selectValue(key, value, checked) {
-    const selection = selected();
+    const state = preferences();
+    const { selection } = state;
     const choices = new Set(selection[key]);
     if (checked) choices.add(value);
     else choices.delete(value);
     selection[key] = [...choices];
-    saveSelection(selection);
+    savePreferences(state);
   }
   var menuKey = (key) => key.includes("/") ? "labels" : key;
-  function renderFacets(records) {
-    facetMenus = facets(records).map(({ key, label, groups }) => {
+  function renderFacets(menus) {
+    const snapshot = JSON.stringify(menus);
+    if (snapshot === displayedFacets) return;
+    displayedFacets = snapshot;
+    const previous = new Map(facetMenus.map((menu) => [menu.key, menu]));
+    const focused = document.activeElement;
+    let nextFocus;
+    facetMenus = menus.map(({ key, label, groups }) => {
       const dropdown = node("details", "", "facet");
       const summary = node("summary", label);
       const menu = node("div", "", "facet-options");
@@ -1782,9 +1799,18 @@
         menu.append(field);
       }
       dropdown.append(summary, menu);
+      const prior = previous.get(key);
+      if (prior) {
+        dropdown.open = prior.dropdown.open;
+        if (prior.dropdown.contains(focused)) {
+          const choice = prior.options.find((option) => option.input === focused);
+          nextFocus = options.find((option) => choice && option.key === choice.key && option.value === choice.value)?.input ?? summary;
+        }
+      }
       return { key, label, dropdown, summary, options };
     });
     $("facets").replaceChildren(...facetMenus.map(({ dropdown }) => dropdown));
+    if (focused && !focused.isConnected) (nextFocus ?? facetMenus[0]?.summary ?? $("refresh")).focus();
   }
   function renderSelection(selection) {
     const active = Object.entries(selection).flatMap(([key, values]) => values.map((value) => ({ key, value })));
@@ -1871,7 +1897,13 @@
     return entry;
   }
   function renderResults() {
-    const selection = selected();
+    const { selection, expanded } = preferences();
+    const visibleGroups = new Set(Object.keys(columns));
+    for (const [key, details] of collapsibleGroups) {
+      details.open = expanded.has(key);
+      if (!details.open) visibleGroups.delete(key);
+    }
+    renderFacets(facets(visibleRecords, { visibleGroups, selected: selection }));
     renderSelection(selection);
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
@@ -1891,7 +1923,6 @@
       return;
     }
     displayed = snapshot;
-    renderFacets(visibleRecords);
     renderResults();
   }
   async function readBatch(sessions) {
@@ -1945,7 +1976,6 @@
     hasSnapshot = false;
     $("refresh").disabled = !id;
     $("groups").hidden = true;
-    $("resolved-heading").closest("details").open = false;
     setRecords([]);
     if (id) void refresh();
   }
@@ -1953,9 +1983,16 @@
   $("refresh").addEventListener("click", refresh);
   $("clear").addEventListener("click", (event) => {
     event.preventDefault();
-    saveSelection({});
-    (facetMenus[0]?.summary ?? $("refresh")).focus();
+    savePreferences({ ...preferences(), selection: {} });
   });
+  for (const key of collapsibleGroups.keys()) {
+    $(`${key}-heading`).addEventListener("click", (event) => {
+      event.preventDefault();
+      const state = preferences();
+      if (!state.expanded.delete(key)) state.expanded.add(key);
+      savePreferences(state);
+    });
+  }
   document.addEventListener("click", (event) => {
     for (const { dropdown } of facetMenus) {
       if (!dropdown.contains(event.target)) dropdown.open = false;
@@ -1971,7 +2008,7 @@
     }
   });
   window.addEventListener("hashchange", () => {
-    selectionChanged = true;
+    preferencesChanged = true;
     renderResults();
     void host.storage.set(filterStorageKey, location.hash, filterStorageOptions).catch(() => {
     });
@@ -1983,7 +2020,7 @@
     filterStorageOptions = features?.deviceStorage ? { scope: "device" } : void 0;
     if (!location.hash) {
       void host.storage.get(filterStorageKey, filterStorageOptions).then((hash) => {
-        if (!selectionChanged && !location.hash && typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
+        if (!preferencesChanged && !location.hash && typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
       }).catch(() => {
       });
     }
