@@ -10,6 +10,8 @@ const sourceNames = new Map([
   ["jira", "Jira"], ["slack", "Slack"], ["github-pr", "GitHub PR"],
   ["github-issue", "GitHub issue"], ["other", "Other"], ["none", "No source"],
 ]);
+const chipTags = { jira: "Jira", slack: "Slack", "github-pr": "PR", "github-issue": "Issue", other: "Link" };
+const visibleChipLimit = 5;
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
 export function classify(view) {
@@ -26,38 +28,59 @@ export function recent(views, now = Date.now()) {
   });
 }
 
-function sourceInfo(view) {
-  const source = view.sources?.find(item => item.role === "initiating" && !item.removed);
+function initiatingSource(view) {
+  return view.sources?.find(item => item.role === "initiating" && !item.removed);
+}
+
+function sourceInfo(source, labels = []) {
   if (!source) return { type: "none" };
   const { url, identity = "" } = source;
   const parsed = URL.parse(url);
   const path = parsed?.pathname ?? "";
+  const host = parsed?.hostname;
   const jiraKey = /(?:^|\/)browse\/([A-Z][A-Z0-9_]*-\d+)(?:\/|$)/i.exec(path)?.[1];
   const github = /^\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)(?:\/|$)/.exec(path);
   const provider = identity?.split(":", 1)[0];
 
   if (provider === "jira-issue" || path.includes("/browse/")) {
-    return { url, type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey };
+    return { type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey, name: jiraKey ?? host };
   }
   if (provider === "slack-thread" || /(?:^|\.)slack\.com$/i.test(parsed?.hostname ?? "")) {
     const channelId = /^[CGD][A-Z0-9]{2,}$/;
-    const where = provider === "slack-thread" ? identity.split(/[:/]/).find(part => channelId.test(part)) : undefined;
+    const channelLabel = labels.find(({ id, value }) => id === "channel" && /^#[\w.-]{1,80}$/.test(value))?.value;
     const names = [/(?:^|[:/])#([a-z0-9_-]+)(?:$|[:/])/i.exec(identity ?? "")?.[1],
       parsed?.searchParams.get("channel"), parsed?.hash.slice(1),
       /\/(?:archives|channels|messages)\/(?:%23)?([^/]+)/i.exec(path)?.[1]];
+    const identityParts = provider === "slack-thread" ? identity.split(/[:/]/) : [];
+    const id = [...identityParts, ...names].find(value => value && channelId.test(value));
     const name = names.find(value => value && /^[a-z0-9_-]+$/i.test(value) && !channelId.test(value));
-    return { url, type: "slack", where, label: name ? `#${name}` : undefined };
+    const label = channelLabel ?? (name ? `#${name}` : undefined);
+    return { type: "slack", where: channelLabel ?? id, label, name: channelLabel ?? id ?? label ?? host };
   }
   if (provider === "github-pr" || provider === "github-issue" || github) {
     const [, repo, kind, number] = github ?? [];
     const type = kind === "pull" || (!kind && provider === "github-pr") ? "github-pr" : "github-issue";
-    return { url, type, where: repo, label: repo ? `${repo}#${number}` : undefined };
+    return { type, where: repo, label: repo ? `${repo}#${number}` : undefined,
+      name: repo ? `${repo.split("/")[1]}#${number}` : host };
   }
-  return { url, type: "other" };
+  return { type: "other", name: host };
+}
+
+function sourceChips(view, initiating, primaryInfo) {
+  const added = (view.sources ?? []).filter(source => !source.removed && source !== initiating);
+  const ordered = initiating ? [initiating, ...added] : added;
+  const chips = ordered.map(source => {
+    const primary = source === initiating;
+    const { type, name } = primary ? primaryInfo : sourceInfo(source);
+    return { tag: chipTags[type], name: name ?? "Source", url: source.url, ask: source.ask,
+      primary, met: source.endState === "met" };
+  });
+  return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
 }
 
 export function card(view) {
-  const { url, label, type } = sourceInfo(view);
+  const initiating = initiatingSource(view);
+  const info = sourceInfo(initiating, view.labels);
   const goal = titleText(view.goal, view.session);
   const status = titleText(view.status, view.session);
   const firstSentence = sentences.segment(status).containing(0)?.segment.trim() ?? "";
@@ -73,12 +96,12 @@ export function card(view) {
   if (view.overdue?.length) badges.push("overdue");
   return {
     session: view.session,
-    title: [label, title].filter(Boolean).join(" · "),
+    title: [info.label, title].filter(Boolean).join(" · "),
     meta: classify(view) === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
-    source: type === "none" ? undefined : facetValue("source", type),
+    source: info.type === "none" ? undefined : facetValue("source", info.type),
     updatedAt: view.updatedAt,
     badges,
-    url,
+    ...sourceChips(view, initiating, info),
   };
 }
 
@@ -90,7 +113,7 @@ function titleText(text, session) {
 const groupKey = label => `${label.namespace}/${label.id}`;
 
 function valuesFor(view) {
-  const { type, where } = sourceInfo(view);
+  const { type, where } = sourceInfo(initiatingSource(view), view.labels);
   const values = new Map([["source", type], ["state", classify(view)]]);
   if (where) values.set("where", where);
   for (const label of view.labels ?? []) values.set(groupKey(label), label.value);

@@ -34,11 +34,30 @@ test("overview titles prefix the goal with the active initiating source label", 
   ]) {
     const view = { session: "ses_one", sources: [{ ...pr, role: "added" }, item] };
     assert.equal(card({ ...view, goal }).title, title);
-    assert.equal(card(view).url, item.url);
+    assert.equal(card(view).chips[0].url, item.url);
   }
   assert.equal(card({ session: "ses_one", sources: [{ ...jira, removed: true }] }).source, undefined);
   assert.equal(card({ sources: [jira] }).source, "Jira");
   assert.equal(card({ goal, sources: [{ ...jira, url: "invalid" }] }).title, goal);
+});
+
+test("rows put the initiating chip first, omit removed sources, and separate overflow after five", () => {
+  const added = item => ({ ...item, role: "added" });
+  const primary = { ...pr, ask: "Review the change", endState: "met" };
+  const slackUrlOnly = source("https://example.slack.com/archives/C67890/p1712345678000000");
+  const sources = [added(jira), { ...added(pr), removed: true }, added(slack), primary,
+    added(source("https://github.com/owner/repo/issues/31")), added(source("https://example.org/document")),
+    added(slackUrlOnly), added(source("https://docs.example.org/guide"))];
+  const { chips, overflow } = card({ sources });
+  assert.deepEqual(chips.map(({ tag, name, primary, met }) => [tag, name, primary, met]), [
+    ["PR", "demo#4", true, true], ["Jira", "DEMO-12", false, false], ["Slack", "C12345", false, false],
+    ["Issue", "repo#31", false, false], ["Link", "example.org", false, false],
+  ]);
+  assert.deepEqual(chips[0], { tag: "PR", name: "demo#4", url: primary.url, ask: primary.ask, primary: true, met: true });
+  assert.deepEqual(overflow.map(chip => chip.name), ["C67890", "docs.example.org"]);
+  assert.deepEqual(card({ sources: sources.slice(0, 6) }).overflow, []);
+  assert.deepEqual(card({ sources: [added(jira), { ...pr, removed: true }] }).chips.map(chip => chip.primary), [false]);
+  assert.deepEqual(card({}).chips, []);
 });
 
 test("overview titles fall back to the first status sentence or untitled and date", () => {
@@ -75,6 +94,24 @@ const records = [
   { session: "ses_local", labels: [label("single", "fixed")], outcome: { kind: "completed" } },
   { session: "ses_other", sources: [source("https://example.org/document")], labels: [label("lane", "not set"), label("single", "fixed")] },
 ];
+
+test("a valid channel label names only the initiating Slack source and matches its Where count", () => {
+  const named = { goal: "Verify the change", sources: [slack, { ...slack, role: "added" }], labels: [
+    label("channel", "invalid"), { namespace: "team", id: "channel", value: "#example-channel.ops" },
+  ] };
+  const invalid = { sources: [slack], labels: [label("channel", "#bad channel"), label("channel", `#${"a".repeat(81)}`)] };
+  const nonSlack = { sources: [jira, { ...slack, role: "added" }], labels: [label("channel", "#example-channel.ops")] };
+  assert.equal(card(named).title, "#example-channel.ops · Verify the change");
+  assert.deepEqual(card(named).chips.map(chip => chip.name), ["#example-channel.ops", "C12345"]);
+  assert.equal(card(invalid).chips[0].name, "C12345");
+  assert.deepEqual(card(nonSlack).chips.map(chip => chip.name), ["DEMO-12", "C12345"]);
+  const views = [named, invalid, nonSlack];
+  assert.deepEqual(facets(views).find(menu => menu.key === "where").groups[0].values, [
+    { value: "#example-channel.ops", count: 1 }, { value: "C12345", count: 1 }, { value: "DEMO", count: 1 },
+  ]);
+  assert.deepEqual(filter(views, { where: ["#example-channel.ops"] }), [named]);
+  assert.deepEqual(filter(views, { where: ["C12345"] }), [invalid]);
+});
 
 test("dropdowns count sources, locations, grouped labels and states, and hide with fewer than two choices", () => {
   const result = facets(records);
