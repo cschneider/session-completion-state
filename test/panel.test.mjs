@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { constants } from "node:fs";
+import { access, readFile } from "node:fs/promises";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+async function chromeExecutable() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  for (const path of ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"]) {
+    if (await access(path, constants.X_OK).then(() => true, () => false)) return path;
+  }
+}
+
+function panelHost() {
+  const criterion = { id: "check", statement: "Verify the change", revision: 2, state: "open", group: null, refs: [],
+    next: { kind: "user", since: "2026-01-01" } };
+  const record = { revision: 3, groups: [], sources: [], criteria: [criterion] };
+  globalThis.writes = [];
+  globalThis.completionHost = {
+    async request(path, command) {
+      if (path !== "/state") throw new Error(`Unexpected request: ${path}`);
+      if (command) {
+        writes.push(command);
+        record.revision++;
+        criterion.state = command.result;
+        criterion.verdict = { actor: "user", evidence: command.evidence };
+      }
+      return { record: structuredClone(record), summary: { headline: "needs-user", overdue: [], groups: [] } };
+    },
+  };
+}
+
+test("Mark met saves from an iframe sandboxed with allow-scripts only", async t => {
+  const executablePath = await chromeExecutable();
+  if (!executablePath) return t.skip("Chromium is unavailable; set CHROME_BIN to run the browser test");
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  const source = new URL("../.github/extensions/completion/", import.meta.url);
+  const html = await readFile(new URL("panel.html", source), "utf8");
+  const panel = html.replace("</head>", () => `<script>(${panelHost})();</script></head>`);
+  await page.route("http://panel.test/**", async route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/") return route.fulfill({ contentType: "text/html", body:
+      '<iframe sandbox="allow-scripts" src="panel.html" style="width: 700px; height: 500px"></iframe>' });
+    if (pathname === "/panel.html") return route.fulfill({ contentType: "text/html", body: panel });
+    if (pathname === "/panel.js" || pathname === "/panel.css") {
+      return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(1), source)) });
+    }
+    return route.abort();
+  });
+
+  for (const activation of ["Save button", "Control+Enter", "Meta+Enter", "Enter in a single-line input"]) {
+    await t.test(activation, async () => {
+      await page.goto("http://panel.test/");
+      const frame = page.frameLocator("iframe");
+      const mark = frame.getByRole("button", { name: "Mark met" });
+      const dialog = frame.getByRole("dialog");
+      const reason = dialog.getByLabel("Reason or evidence");
+      const save = dialog.getByRole("button", { name: "Save" });
+      await mark.press("Enter");
+      if (activation === "Save button") {
+        await save.click();
+        assert.equal(await dialog.isVisible(), true);
+        assert.equal(await reason.evaluate(el => el.validity.valueMissing), true);
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        await mark.press("Enter");
+        await reason.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await mark.press("Enter");
+        await reason.press("Enter");
+        assert.equal(await reason.inputValue(), "\n");
+      }
+      await reason.fill("Verified in the browser");
+      if (activation === "Save button") {
+        await save.click();
+      } else if (activation === "Enter in a single-line input") {
+        await reason.evaluate(el => el.after(el.ownerDocument.createElement("input")));
+        await dialog.locator("input").press("Enter");
+      } else {
+        await reason.press(activation);
+      }
+      assert.deepEqual(await frame.locator("body").evaluate(() => writes), [
+        { op: "verdict", id: "check", result: "met", criterionRevision: 2,
+          evidence: "Verified in the browser", reason: "Verified in the browser", expectedRevision: 3 },
+      ]);
+      await dialog.waitFor({ state: "hidden" });
+      await frame.getByRole("button", { name: "Met", exact: true }).waitFor();
+    });
+  }
+});

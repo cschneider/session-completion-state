@@ -15,18 +15,16 @@
   <div id="groups"></div>
   <details id="sources"><summary>Goal sources</summary><div></div></details>
   <details id="history"><summary>Change history</summary><div></div></details>
-  <dialog id="edit">
-    <form>
-      <h2 id="edit-title"></h2>
-      <label id="edit-statement-label">Criterion<textarea id="edit-statement" maxlength="2000"></textarea></label>
-      <div id="edit-scope" hidden>
-        <label>Included anchors (one per line; blank means all)<textarea id="scope-include"></textarea></label>
-        <label>Excluded anchors (one per line)<textarea id="scope-exclude"></textarea></label>
-      </div>
-      <label>Reason or evidence<textarea id="edit-reason" maxlength="2000" required></textarea></label>
-      <p id="edit-error" role="alert" hidden></p>
-      <div class="row"><button id="cancel" type="button">Cancel</button><button type="submit">Save</button></div>
-    </form>
+  <dialog id="edit" aria-labelledby="edit-title">
+    <h2 id="edit-title"></h2>
+    <label id="edit-statement-label">Criterion<textarea id="edit-statement" maxlength="2000"></textarea></label>
+    <div id="edit-scope" hidden>
+      <label>Included anchors (one per line; blank means all)<textarea id="scope-include"></textarea></label>
+      <label>Excluded anchors (one per line)<textarea id="scope-exclude"></textarea></label>
+    </div>
+    <label>Reason or evidence<textarea id="edit-reason" maxlength="2000" required></textarea></label>
+    <p id="edit-error" role="alert" hidden></p>
+    <div class="row"><button id="cancel" type="button">Cancel</button><button id="save" type="button">Save</button></div>
   </dialog>
 </main>
 </body>
