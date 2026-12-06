@@ -16,6 +16,8 @@ function panelHost() {
   const criterion = { id: "check", statement: "Verify the change", revision: 2, state: "open", group: null, refs: [],
     next: { kind: "user", since: "2026-01-01" } };
   const record = { revision: 3, groups: [], sources: [], criteria: [criterion] };
+  const outcomeKind = new URL(location.href).searchParams.get("outcome");
+  if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
   globalThis.completionHost = {
     async request(path, command) {
@@ -26,12 +28,12 @@ function panelHost() {
         criterion.state = command.result;
         criterion.verdict = { actor: "user", evidence: command.evidence };
       }
-      return { record: structuredClone(record), summary: { headline: "needs-user", overdue: [], groups: [] } };
+      return { record: structuredClone(record), summary: { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] } };
     },
   };
 }
 
-test("Mark met saves from an iframe sandboxed with allow-scripts only", async t => {
+test("Completion panel in an iframe sandboxed with allow-scripts only", async t => {
   const executablePath = await chromeExecutable();
   if (!executablePath) return t.skip("Chromium is unavailable; set CHROME_BIN to run the browser test");
   const browser = await chromium.launch({ executablePath });
@@ -42,9 +44,9 @@ test("Mark met saves from an iframe sandboxed with allow-scripts only", async t 
   const html = await readFile(new URL("panel.html", source), "utf8");
   const panel = html.replace("</head>", () => `<script>(${panelHost})();</script></head>`);
   await page.route("http://panel.test/**", async route => {
-    const { pathname } = new URL(route.request().url());
+    const { pathname, search } = new URL(route.request().url());
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body:
-      '<iframe sandbox="allow-scripts" src="panel.html" style="width: 700px; height: 500px"></iframe>' });
+      `<iframe sandbox="allow-scripts" src="panel.html${search}" style="width: 700px; height: 500px"></iframe>` });
     if (pathname === "/panel.html") return route.fulfill({ contentType: "text/html", body: panel });
     if (pathname === "/panel.js" || pathname === "/panel.css") {
       return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(1), source)) });
@@ -53,7 +55,7 @@ test("Mark met saves from an iframe sandboxed with allow-scripts only", async t 
   });
 
   for (const activation of ["Save button", "Control+Enter", "Meta+Enter", "Enter in a single-line input"]) {
-    await t.test(activation, async () => {
+    await t.test(`Mark met saves via ${activation}`, async () => {
       await page.goto("http://panel.test/");
       const frame = page.frameLocator("iframe");
       const mark = frame.getByRole("button", { name: "Mark met" });
@@ -91,4 +93,12 @@ test("Mark met saves from an iframe sandboxed with allow-scripts only", async t 
       await frame.getByRole("button", { name: "Met", exact: true }).waitFor();
     });
   }
+  await t.test("Recorded outcomes render without a Reopen button", async () => {
+    for (const outcome of ["completed", "abandoned", "not-ours"]) {
+      await page.goto(`http://panel.test/?outcome=${outcome}`);
+      const frame = page.frameLocator("iframe");
+      await frame.getByText("An outcome was recorded").waitFor();
+      assert.equal(await frame.getByRole("button", { name: "Reopen", exact: true }).count(), 0);
+    }
+  });
 });

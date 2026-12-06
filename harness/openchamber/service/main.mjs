@@ -324,7 +324,7 @@ function transition(previous, input, actor, now) {
       const local = input.local ?? old?.local ?? !references.length;
       requireThat(typeof local === "boolean" && (local || references.length), "Criterion requires a source or local ask.");
       requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
-      const material = Boolean(old && (input.material || statement !== old.statement || input.check !== old.check));
+      const material = Boolean(old && (input.material || input.check !== old.check || input.material !== false && statement !== old.statement));
       const state = material ? "open" : old?.state ?? "open";
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
@@ -354,7 +354,6 @@ function transition(previous, input, actor, now) {
       };
       if (old) record.criteria[record.criteria.indexOf(old)] = current;
       else record.criteria.push(current);
-      if ((!old || material) && record.outcome?.actor === "agent") record.outcome = null;
       break;
     }
     case "wait":
@@ -444,7 +443,11 @@ function transition(previous, input, actor, now) {
     default:
       throw new CompletionError("invalid", "Unknown operation.");
   }
-  if (record.outcome?.kind === "completed" && !eligible(record.criteria)) record.outcome = null;
+  if (record.outcome && op !== "outcome") {
+    const previouslyUnresolved = new Set(previous.criteria.filter(unresolved).map((c) => c.id));
+    const newlyUnresolved = record.criteria.some((c) => unresolved(c) && !previouslyUnresolved.has(c.id));
+    if (newlyUnresolved || record.outcome.kind === "completed" && !eligible(record.criteria)) record.outcome = null;
+  }
   if (JSON.stringify(record) !== JSON.stringify(previous)) record.revision++;
   return record;
 }
@@ -508,7 +511,10 @@ var TOOL_SPECS = [
       target: reference,
       proposed: { type: "boolean" },
       local: { type: "boolean" },
-      material: { type: "boolean" },
+      material: {
+        type: "boolean",
+        description: "For criterion edits, set false for wording-only changes that preserve the verdict. Changing the check always requires a fresh verdict."
+      },
       endState: { type: "boolean", description: "Op criterion: this criterion is the end state of the work-item source it references (resolved, merged, closed)." },
       identity: nullableString,
       dueAt: nullableString,

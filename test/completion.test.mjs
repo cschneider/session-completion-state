@@ -106,6 +106,53 @@ test("posting the answer leaves completion pending until closure; a new question
   assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
 });
 
+for (const kind of ["abandoned", "not-ours"]) {
+  for (const actor of ["agent", "user"]) {
+    test(`${actor}-recorded ${kind} outcome clears only for newly unresolved work`, () => {
+      const store = openStore(":memory:");
+      try {
+        const api = sessionApi(store);
+        let revision = 0;
+        const update = (command, by = "agent") => {
+          const { record } = api.update("reopening", { expectedRevision: revision, reason: "Synthetic evidence", ...command }, by);
+          revision = record.revision;
+          return record;
+        };
+        update(criterion("settled"));
+        update(verdict("settled"));
+        update(criterion("pending"));
+        const { outcome } = update({ op: "outcome", kind }, actor);
+        assert.equal(outcome.kind, kind);
+        assert.equal(outcome.actor, actor);
+
+        const copyEdit = update(criterion("settled", { statement: "Verify the settled item", material: false }));
+        assert.deepEqual(copyEdit.outcome, outcome);
+        assert.equal(copyEdit.criteria[0].state, "met");
+        assert.equal(copyEdit.criteria[0].revision, 1);
+        assert.deepEqual(update({ op: "source", id: "file", kind: "document", ask: "Verify work",
+          url: "https://example.test/file" }).outcome, outcome);
+        assert.deepEqual(update({ op: "status", status: "Note recorded" }).outcome, outcome);
+        assert.deepEqual(update(criterion("pending", { statement: "Verify the pending item" })).outcome, outcome);
+        assert.equal(update({ op: "recheck", id: "settled" }).outcome, null);
+        assert.equal(store.history("reopening").find(event => event.operation === "outcome").record.outcome.kind, kind);
+        assert.equal(store.history("reopening").at(-1).record.outcome, null);
+
+        update({ op: "outcome", kind }, actor);
+        assert.equal(update(criterion("new")).outcome, null);
+      } finally {
+        store.close();
+      }
+    });
+  }
+}
+
+test("retiring the last settled criterion invalidates a completed outcome", () => {
+  let r = apply(initial(), criterion("check"));
+  r = apply(r, verdict("check"));
+  r = apply(r, { op: "outcome", kind: "completed" }, "user");
+  assert.equal(apply(r, { op: "retire", id: "check" }).outcome, null);
+});
+
 test("consumer views expose source asks and the current end-state verdicts", () => {
   let r = workItem(workItem(initial(), "issue"), "follow-up");
   const states = () => view(r).sources.map(source => source.endState);
