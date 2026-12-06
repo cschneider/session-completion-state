@@ -833,7 +833,7 @@ var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active"
 var DELETED = "session.deleted";
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.5.7" : null;
+var VERSION = true ? "0.5.8" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {
