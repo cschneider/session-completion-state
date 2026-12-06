@@ -14,7 +14,8 @@
   },
   "devDependencies": {
     "@openchamber/sdk": "2.8.2",
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "playwright-core": "1.65.2"
   },
   "openchamber": {
     "apiVersion": 1,

@@ -387,28 +387,42 @@ $("automatic").addEventListener("change", async () => {
     $("automatic").disabled = false;
   }
 });
-$("cancel").addEventListener("click", () => $("edit").close());
-$("edit").addEventListener("close", () => {
-  if (!$("edit").open && document.activeElement === document.body) restoreRowFocus(edit?.focus);
+const editDialog = $("edit");
+const saveButton = $("save");
+$("cancel").addEventListener("click", () => editDialog.close());
+editDialog.addEventListener("close", () => {
+  if (!editDialog.open && document.activeElement === document.body) restoreRowFocus(edit?.focus);
 });
-$("edit").querySelector("form").addEventListener("submit", async event => {
-  event.preventDefault();
-  const submit = event.submitter;
+async function saveEdit() {
+  if (!editDialog.open || saveButton.disabled) return;
+  // The panel can run in an iframe that cannot submit forms.
+  for (const field of editDialog.querySelectorAll("input, textarea")) {
+    if (!field.reportValidity()) return;
+  }
+  const pending = edit;
   const session = sessionVersion;
-  submit.disabled = true;
+  saveButton.disabled = true;
   try {
-    const command = edit.prepare($("edit-reason").value, $("edit-statement").value);
-    await request("/state", { ...command, expectedRevision: edit.revision });
+    const command = pending.prepare($("edit-reason").value, $("edit-statement").value);
+    await request("/state", { ...command, expectedRevision: pending.revision });
     if (session !== sessionVersion) return;
-    $("edit").close();
+    if (edit === pending) editDialog.close();
     await refresh();
   } catch (error) {
     if (session !== sessionVersion) return;
-    message($("edit-error"), error.message);
+    if (edit === pending) message($("edit-error"), error.message);
     await refresh();
   } finally {
-    if (session === sessionVersion) submit.disabled = false;
+    if (session === sessionVersion) saveButton.disabled = false;
   }
+}
+saveButton.addEventListener("click", saveEdit);
+editDialog.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  const { target } = event;
+  if (!target.matches("input") && !(target.matches("textarea") && (event.ctrlKey || event.metaKey))) return;
+  event.preventDefault();
+  void saveEdit();
 });
 if (host.live) {
   const stream = new EventSource(`/events?key=${encodeURIComponent(key)}`);
@@ -420,8 +434,8 @@ if (host.live) {
     historyVersion++;
     snapshot = undefined;
     edit = undefined;
-    $("edit").close();
-    $("edit").querySelector('[type="submit"]').disabled = false;
+    editDialog.close();
+    saveButton.disabled = false;
     $("automatic").disabled = true;
     for (const id of ["sources", "history"]) {
       $(id).open = false;
