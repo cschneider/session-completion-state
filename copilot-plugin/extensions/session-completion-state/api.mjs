@@ -33,7 +33,8 @@ export const TOOL_SPECS = [
       ask: string, url: string,
       referredBy: string, group: { type: ["string", "null"] }, statement: string, check: { ...string, enum: CHECKS },
       refs: { type: "array", items: reference }, target: reference, proposed: { type: "boolean" },
-      local: { type: "boolean" }, material: { type: "boolean" },
+      local: { type: "boolean" }, material: { type: "boolean",
+        description: "For criterion edits, set false for wording-only changes that preserve the verdict. Changing the check always requires a fresh verdict." },
       endState: { type: "boolean", description: "Op criterion: this criterion is the end state of the work-item source it references (resolved, merged, closed)." }, identity: nullableString, dueAt: nullableString,
       namespace: string, value: nullableString,
       next: { ...object, required: ["kind"], additionalProperties: false, properties: {

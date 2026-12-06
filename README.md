@@ -38,6 +38,10 @@ Each session has one completion record:
 - **Status:** where the work stands, in a sentence or two.
 - **Outcome:** how the work ended, with a reason.
 
+New open work automatically reopens the record, even if the user recorded its outcome. This
+happens when a criterion is added or when a recheck makes a settled criterion unresolved.
+The panel has no manual reopen control; the API and CLI support `reopen`.
+
 Session Completion State complements the
 [session source watcher](https://github.com/cschneider/session-source-watcher). The watcher
 tells a session what happened outside. The session decides whether the update affects a

@@ -382,7 +382,7 @@ stateDiagram-v2
     [*] --> Active: session creates a completion record
     Active --> Active: criteria or status updated
     Active --> Terminal: outcome recorded
-    Terminal --> Active: reopened by an in-scope ask, a recheck, or the user
+    Terminal --> Active: new unresolved work, loss of completion eligibility, or a reopen command
     Terminal --> [*]
 ```
 
@@ -396,9 +396,11 @@ stateDiagram-v2
   non-retired criterion, with every non-retired criterion met or waived and none awaiting
   recheck. Recording the outcome is a separate action from recording verdicts: a merged change
   or a closed issue alone never sets an outcome.
-- A new in-scope ask reopens the completion record and adds criteria; it does not start a second one.
-  An edit that leaves a completed record ineligible for `completed` also reopens it.
-  Reopening clears the current outcome and keeps it in history.
+- Adding an unresolved criterion or making a settled criterion unresolved (for example, by
+  marking it for recheck) reopens the same record regardless of the outcome or who recorded it.
+  A change that leaves a completed record ineligible for `completed` also reopens it.
+  Reopening clears the current outcome and keeps it in history. The panel has no manual reopen
+  control; the API and CLI retain the `reopen` operation and its authority checks.
 - A terminal record stays readable and reopenable for as long as its session exists. A
   session that should notice renewed asks after its outcome keeps its means of learning
   about them, such as watches, and stays unarchived; that decision belongs to the session
@@ -456,10 +458,11 @@ on startup as well as future deadlines while running.
 - Each verdict records the result, evidence reference, decision-maker and criterion revision.
   The API rejects a verdict for an obsolete revision, even if it arrives after the caller
   refreshes the session record.
-- A change to what a criterion requires advances its revision. Unless the criterion was
-  waived by the user, the API marks it for recheck and reopens the record if it was completed.
-  These changes are saved together. The old verdict remains in history, and unrelated verdicts
-  still count.
+- A material change advances the criterion revision and requires a fresh verdict, subject to
+  the criterion's authority checks. Statement edits are material by default; use `material: false`
+  for wording-only edits that preserve the current verdict. Changing the check is always material.
+  The criterion and any resulting outcome change are saved together. The old verdict remains in
+  history, and unrelated verdicts still count.
 - Recording a verdict never records an outcome. The API checks the current criteria again
   when it accepts a `completed` outcome. Phase 1 permits agent judgment and user decisions;
   it does not require independent review. This gate governs the recorded outcome shown in the

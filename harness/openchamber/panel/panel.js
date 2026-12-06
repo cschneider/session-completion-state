@@ -324,7 +324,6 @@ function render() {
   if (summary.overdue?.length) $("overview").append(node("p", `${summary.overdue.length} overdue criterion(s).`, "wait"));
   if (record.guidance) $("overview").append(node("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
   if (record.labels?.length) $("overview").append(labelLine(record.labels));
-  if (record.outcome) $("overview").append(button("Reopen", () => begin("Reopen completion", reason => ({ op: "reopen", reason }))));
   renderCriteria(record, summary, open);
   restoreRowFocus(focus);
   for (const source of record.sources.filter(s => !s.removed)) {
