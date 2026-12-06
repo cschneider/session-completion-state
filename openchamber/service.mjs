@@ -1,26 +1,30 @@
-// OpenChamber host service: serves the Completion panel for the session shown in OpenChamber.
-// It verifies the session on the OpenCode server the host selected before touching the store.
+// OpenChamber host service: serves single-session panel requests and local project overview reads.
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { CompletionError } from "../.github/extensions/completion/core.mjs";
+import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 
 export const CAPABILITIES = { continuation: true, live: false };
+const sessionId = "ses[\\w-]{1,160}";
+const sessionPattern = new RegExp(`^${sessionId}$`);
+const panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
+const overviewLimit = 500;
 
 export function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
-  async function body(request) {
-    let text = "";
-    request.setEncoding("utf8");
-    for await (const chunk of request) {
-      text += chunk;
-      if (text.length > 65536) throw new CompletionError("invalid", "Request is too large.");
+  async function body(request, limit = 65536) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      requireThat(size <= limit, "Request is too large.");
+      chunks.push(chunk);
     }
     try {
-      return JSON.parse(text);
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
       throw new CompletionError("invalid", "Malformed JSON.");
     }
@@ -32,10 +36,19 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
     if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) return json(401, { error: "Unauthorized" });
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
-    const route = /^\/completion\/(ses[\w-]{1,160})(\/history)?$/.exec(url.pathname);
-    if (!route || (request.method !== "GET" && !(request.method === "POST" && !route[2]))) return json(404, { error: "Unknown Completion request" });
-    const [, session, history] = route;
     try {
+      if (request.method === "POST" && url.pathname === "/overview") {
+        // Allow 500 maximum-length IDs plus JSON framing, while bounding the request body.
+        const { sessions } = await body(request, 96 * 1024) ?? {};
+        requireThat(Array.isArray(sessions) && sessions.length <= overviewLimit
+          && sessions.every(id => typeof id === "string" && sessionPattern.test(id)),
+        `Expected a sessions array of at most ${overviewLimit} session IDs.`);
+        const now = new Date().toISOString();
+        return json(200, { records: [...new Set(sessions)].map(id => store.view(id, now)).filter(Boolean) });
+      }
+      const route = panelRoute.exec(url.pathname);
+      if (!route || (request.method !== "GET" && !(request.method === "POST" && !route[2]))) return json(404, { error: "Unknown Completion request" });
+      const [, session, history] = route;
       const command = request.method === "POST" ? await body(request) : undefined;
       const target = await fetch(new URL(`/api/session/${session}`, upstream), {
         headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),

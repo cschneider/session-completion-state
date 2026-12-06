@@ -783,18 +783,23 @@ function openStore(path) {
 
 // openchamber/service.mjs
 var CAPABILITIES = { continuation: true, live: false };
+var sessionId = "ses[\\w-]{1,160}";
+var sessionPattern = new RegExp(`^${sessionId}$`);
+var panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
+var overviewLimit = 500;
 function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
-  async function body(request) {
-    let text2 = "";
-    request.setEncoding("utf8");
-    for await (const chunk of request) {
-      text2 += chunk;
-      if (text2.length > 65536) throw new CompletionError("invalid", "Request is too large.");
+  async function body(request, limit = 65536) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      requireThat(size <= limit, "Request is too large.");
+      chunks.push(chunk);
     }
     try {
-      return JSON.parse(text2);
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
       throw new CompletionError("invalid", "Malformed JSON.");
     }
@@ -805,10 +810,19 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
     if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) return json(401, { error: "Unauthorized" });
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
-    const route = /^\/completion\/(ses[\w-]{1,160})(\/history)?$/.exec(url.pathname);
-    if (!route || request.method !== "GET" && !(request.method === "POST" && !route[2])) return json(404, { error: "Unknown Completion request" });
-    const [, session, history] = route;
     try {
+      if (request.method === "POST" && url.pathname === "/overview") {
+        const { sessions } = await body(request, 96 * 1024) ?? {};
+        requireThat(
+          Array.isArray(sessions) && sessions.length <= overviewLimit && sessions.every((id2) => typeof id2 === "string" && sessionPattern.test(id2)),
+          `Expected a sessions array of at most ${overviewLimit} session IDs.`
+        );
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        return json(200, { records: [...new Set(sessions)].map((id2) => store.view(id2, now)).filter(Boolean) });
+      }
+      const route = panelRoute.exec(url.pathname);
+      if (!route || request.method !== "GET" && !(request.method === "POST" && !route[2])) return json(404, { error: "Unknown Completion request" });
+      const [, session, history] = route;
       const command = request.method === "POST" ? await body(request) : void 0;
       const target = await fetch(new URL(`/api/session/${session}`, upstream), {
         headers: { authorization: `Bearer ${token}` },

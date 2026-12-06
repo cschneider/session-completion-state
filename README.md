@@ -80,7 +80,9 @@ machine.
   `shasum -a 256 openchamber-extension.zip` with its line in `SHA256SUMS`; a ZIP install is not
   updated.
   OpenChamber loads the plugin and the skill into the OpenCode it manages; the **Completion**
-  panel shows the current chat's record. Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
+  panel shows the current chat's record. With the sessions capability approved, open **Completion
+  overview** from **Extension pages** to see a project's records, grouped by what needs action.
+  Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
 - **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
   `plugin` folder to `plugins` and of its `skills` folder to `skills` in `opencode.json(c)`.
 

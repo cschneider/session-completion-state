@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Completion overview</title>
+  <link rel="stylesheet" href="overview.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Completion overview</h1>
+    <div class="controls">
+      <label>Project <select id="project" disabled></select></label>
+      <button id="refresh" type="button" disabled>Refresh</button>
+    </div>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <p id="status" role="status">Loading projects…</p>
+  <section id="filters" aria-label="Filters" hidden>
+    <div id="facets"></div>
+    <a id="clear" href="#" hidden>Clear filters</a>
+  </section>
+  <div id="columns" hidden>
+    <section aria-labelledby="needs-heading">
+      <h2 id="needs-heading">Needs action</h2>
+      <div id="needs-action" class="cards"></div>
+    </section>
+    <section aria-labelledby="waiting-heading">
+      <h2 id="waiting-heading">Waiting on others</h2>
+      <div id="waiting-on-others" class="cards"></div>
+    </section>
+    <details>
+      <summary id="resolved-heading">Resolved</summary>
+      <div id="resolved" class="cards"></div>
+    </details>
+  </div>
+</main>
+<script src="overview.js"></script>
+</body>
+</html>

@@ -14,7 +14,7 @@ const copilot = "dist/copilot-plugin";
 const chamber = "dist/openchamber-extension";
 const stamp = `${JSON.stringify({ version }, null, 2)}\n`;
 await rm("dist", { recursive: true, force: true });
-await Promise.all([`${copilot}/extensions/session-completion-state`, `${chamber}/plugin`, `${chamber}/panel`, `${chamber}/service`]
+await Promise.all([`${copilot}/extensions/session-completion-state`, `${chamber}/plugin`, `${chamber}/panel`, `${chamber}/overview`, `${chamber}/service`]
   .map(dir => mkdir(dir, { recursive: true })));
 
 async function addSkill(root) {
@@ -43,6 +43,10 @@ await Promise.all([
   writeFile(`${chamber}/panel/index.html`, page),
   cp(`${source}/panel.css`, `${chamber}/panel/panel.css`),
   cp(`${source}/panel.js`, `${chamber}/panel/panel.js`),
+  build({ bundle: true, platform: "browser", format: "iife", legalComments: "eof", entryPoints: ["openchamber/overview/overview.mjs"],
+    outfile: `${chamber}/overview/overview.js` }),
+  cp("openchamber/overview/index.html", `${chamber}/overview/index.html`),
+  cp("openchamber/overview/overview.css", `${chamber}/overview/overview.css`),
   addSkill(chamber),
   cp("LICENSE", `${chamber}/LICENSE`),
   cp("node_modules/@openchamber/sdk/LICENSE", `${chamber}/LICENSE-openchamber-sdk`),
@@ -57,6 +61,8 @@ const manifest = {
       opencodePlugin: "plugin",
       skills: "skills",
       panel: { id: "session-completion-state", name: "Completion", icon: "checkbox-circle-line", entry: "panel/index.html", mobile: true },
+      page: { entry: "overview/index.html", title: "Completion overview", mobile: true },
+      capabilities: ["sessions"],
       service: { entry: "service/main.mjs", runtime: "host", provides: ["opencode"] },
     },
   },
@@ -76,6 +82,7 @@ const contributes = gitManifest.contributes;
 contributes.opencodePlugin = `${gitExtension}/${contributes.opencodePlugin}`;
 contributes.skills = `${gitExtension}/${contributes.skills}`;
 contributes.panel.entry = `${gitExtension}/${contributes.panel.entry}`;
+contributes.page.entry = `${gitExtension}/${contributes.page.entry}`;
 contributes.service.entry = `${gitExtension}/${contributes.service.entry}`;
 pkg.openchamber = gitManifest;
 const parsedGitManifest = parseManifest(pkg);
