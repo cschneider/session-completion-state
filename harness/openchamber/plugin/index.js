@@ -745,6 +745,23 @@ function openStore(path) {
       requireThat(Number.isSafeInteger(after) && after >= 0, "Invalid change cursor.");
       return db.prepare("SELECT cursor, session, kind, revision FROM changes WHERE cursor > ? ORDER BY cursor LIMIT 100").all(after).map((row) => ({ ...row }));
     },
+    /** Removes a deleted session's completion data and publishes a change for consumers. */
+    deleteRecord(session, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+      const record = transaction(() => {
+        const record2 = read(session);
+        if (!record2) return null;
+        db.prepare("DELETE FROM history WHERE session=?").run(session);
+        db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+        db.prepare("DELETE FROM sessions WHERE session=?").run(session);
+        db.prepare("DELETE FROM records WHERE session=?").run(session);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'deleted', ?, ?)").run(session, record2.revision, now);
+        return record2;
+      });
+      if (!record) return false;
+      notify(session, record.revision);
+      return true;
+    },
     /** Records what the harness reports about a session; it is not part of the completion record. */
     reportSession(session, harness, state, now = (/* @__PURE__ */ new Date()).toISOString()) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
@@ -802,7 +819,8 @@ var GUIDE = `Session Completion State is available. Use completion_read and comp
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
 - When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn. State what remains when you stop.`;
 var SESSION = /^ses[\w-]{1,160}$/;
-var LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
+var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active" };
+var DELETED = "session.deleted";
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
 var VERSION = true ? "0.5.3" : null;
@@ -827,9 +845,13 @@ function run(state, name, session, args) {
 }
 async function lifecycle(state, host, signal) {
   try {
-    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), SUCCEEDED], signal })) {
+    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), DELETED, SUCCEEDED], signal })) {
       const session = event.data?.sessionID;
       if (typeof session !== "string" || !SESSION.test(session)) continue;
+      if (event.type === DELETED) {
+        state.store.deleteRecord(session);
+        continue;
+      }
       const record = state.store.read(session);
       if (!record) continue;
       if (event.type === SUCCEEDED) {
