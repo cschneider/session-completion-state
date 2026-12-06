@@ -17,38 +17,49 @@ test("overview classification gives outcomes precedence over the headline", () =
   }
 });
 
-test("card titles use the active initiating source and fall back to the URL and then the session", () => {
+test("overview titles prefix the goal with the active initiating source label", () => {
   const goal = "Verify the change";
   const namedSlack = source("https://example.slack.com/archives/example-room/p1712345678000000");
   const slackNamedByIdentity = { ...slack, identity: `${slack.identity}:#sample-room` };
   for (const [item, title] of [
-    [jira, `DEMO-12 — ${goal}`],
-    [namedSlack, `#example-room — ${goal}`],
-    [slackNamedByIdentity, `#sample-room — ${goal}`],
+    [jira, `DEMO-12 · ${goal}`],
+    [namedSlack, `#example-room · ${goal}`],
+    [slackNamedByIdentity, `#sample-room · ${goal}`],
     [slack, goal],
-    [pr, `example/demo#4 — ${goal}`],
-    [source("https://github.com/example/demo/issues/3"), `example/demo#3 — ${goal}`],
+    [pr, `example/demo#4 · ${goal}`],
+    [source("https://github.com/example/demo/issues/3"), `example/demo#3 · ${goal}`],
     [source("https://example.org/document"), goal],
   ]) {
     const view = { session: "ses_one", sources: [{ ...pr, role: "added" }, item] };
     assert.equal(card({ ...view, goal }).title, title);
-    assert.equal(card(view).title, item.url);
     assert.equal(card(view).url, item.url);
   }
-  assert.equal(card({ session: "ses_one", sources: [{ ...jira, removed: true }] }).title, "ses_one");
-  assert.equal(card({ session: "ses_one" }).title, "ses_one");
+  assert.equal(card({ session: "ses_one", sources: [{ ...jira, removed: true }] }).source, undefined);
+  assert.equal(card({ sources: [jira] }).source, "Jira");
   assert.equal(card({ goal, sources: [{ ...jira, url: "invalid" }] }).title, goal);
 });
 
-test("cards show current status, external unblock or name, and outstanding work badges", () => {
+test("overview titles fall back to the first status sentence or untitled and date", () => {
+  const view = { session: "ses_one", updatedAt: "2026-01-08T12:34:56.000Z" };
+  assert.equal(card({ ...view, sources: [jira], status: "Review pending. More details follow." }).title, "DEMO-12 · Review pending.");
+  assert.equal(card({ ...view, status: `${"a".repeat(125)}. More follows.` }).title, `${"a".repeat(119)}…`);
+  assert.equal(card({ ...view, goal: " ", sources: [jira] }).title, "DEMO-12 · Untitled session · 2026-01-08");
+  for (const value of ["", jira.url, view.session]) {
+    assert.equal(card({ ...view, goal: value, status: value }).title, "Untitled session · 2026-01-08");
+  }
+  assert.equal(card({ ...view, status: `${jira.url}. Review pending.` }).title, "Untitled session · 2026-01-08");
+  assert.equal(card({ session: "ses_one", updatedAt: "invalid" }).title, "Untitled session");
+});
+
+test("rows show current status, external unblock or name, and outstanding work badges", () => {
   const waiting = { headline: "waiting-on-others", status: "Status", nextActors: [
     { kind: "agent" }, { kind: "external", name: "Maintainer", unblock: "Review submitted" },
     { kind: "external", name: "Other" },
   ] };
   assert.equal(card(waiting).meta, "Waiting: Review submitted");
   assert.equal(card({ ...waiting, nextActors: [{ kind: "external", name: "Maintainer" }] }).meta, "Waiting: Maintainer");
-  assert.equal(card({ ...waiting, nextActors: [] }).meta, undefined);
-  assert.equal(card({ ...waiting, outcome: { kind: "completed" } }).meta, undefined);
+  assert.equal(card({ ...waiting, nextActors: [] }).meta, "Status");
+  assert.equal(card({ ...waiting, outcome: { kind: "completed" } }).meta, "Status");
   assert.equal(card({ status: "Current status" }).meta, "Current status");
   assert.deepEqual(card({ overdue: ["review"], orphaned: true }).badges, ["overdue", "archived with open work"]);
   assert.deepEqual(card({}).badges, []);
@@ -63,31 +74,38 @@ const records = [
   { session: "ses_other", sources: [source("https://example.org/document")], labels: [label("lane", "not set"), label("single", "fixed")] },
 ];
 
-test("facets count sources, locations, labels and states; omit single-valued facets and sort by count then name", () => {
+test("dropdowns count sources, locations, grouped labels and states, and hide with fewer than two choices", () => {
   const result = facets(records);
-  assert.deepEqual(result.map(facet => facet.key), ["source", "where", "board/lane", "state"]);
-  assert.deepEqual(result[1], { key: "where", label: "Where", values: [
+  assert.deepEqual(result.map(facet => facet.label), ["Source", "Where", "Labels", "State"]);
+  assert.deepEqual(result[1].groups, [{ key: "where", values: [
     { value: "C12345", count: 1 }, { value: "DEMO", count: 1 }, { value: "example/demo", count: 1 },
-  ] });
-  assert.deepEqual(result[2].values, [
-    { value: "alpha", count: 2 }, { value: "beta", count: 1 }, { value: "not set", count: 1 }, { value: null, count: 1 },
+  ] }]);
+  assert.deepEqual(result[2].groups, [
+    { key: "board/lane", values: [{ value: "alpha", count: 2 }, { value: "beta", count: 1 }, { value: "not set", count: 1 }] },
+    { key: "board/single", values: [{ value: "fixed", count: 5 }] },
   ]);
-  assert.equal(facetValue("board/lane", null), "not set");
-  assert.deepEqual(result[3].values.map(({ value, count }) => [facetValue("state", value), count]), [
+  assert.deepEqual(result[3].groups[0].values.map(({ value, count }) => [facetValue("state", value), count]), [
     ["Needs action", 3], ["Resolved", 1], ["Waiting on others", 1],
   ]);
-  assert.deepEqual(facets(records.slice(0, 1)), []);
+  assert.deepEqual(facets([{ labels: [label("lane", "alpha")] }, {}]), []);
   assert.deepEqual(facets([]), []);
   assert.deepEqual(facets([...records, { sources: [source("https://github.com/example/demo/issues/3")] },
-    { sources: [source("https://example.org/item", "jira-issue:123")] }])[0].values, [
+    { sources: [source("https://example.org/item", "jira-issue:123")] }])[0].groups[0].values, [
     { value: "jira", count: 2 }, { value: "github-issue", count: 1 }, { value: "github-pr", count: 1 },
     { value: "none", count: 1 }, { value: "other", count: 1 }, { value: "slack", count: 1 },
   ]);
 });
 
-test("filters OR within a facet and AND across facets, including missing label values", () => {
+test("source filter values use their display names", () => {
+  assert.deepEqual(
+    ["jira", "slack", "github-pr", "github-issue", "other", "none"].map(value => facetValue("source", value)),
+    ["Jira", "Slack", "GitHub PR", "GitHub issue", "Other", "No source"],
+  );
+});
+
+test("filters OR within a key and AND across keys, without matching missing labels", () => {
   assert.deepEqual(filter(records, { source: ["jira", "slack"], "board/lane": ["alpha"], state: ["needs-action"] }), [records[0]]);
-  assert.deepEqual(filter(records, { "board/lane": ["alpha", null] }), [records[0], records[1], records[3]]);
+  assert.deepEqual(filter(records, { "board/lane": ["alpha", "beta"], "board/single": ["fixed"] }), records.slice(0, 3));
   assert.deepEqual(filter(records, { "board/lane": ["not set"], source: [] }), [records[4]]);
   assert.deepEqual(filter(records, { where: ["C12345", "example/demo"] }), [records[1], records[2]]);
   assert.deepEqual(filter(records, {}), records);
