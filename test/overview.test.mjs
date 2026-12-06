@@ -7,10 +7,12 @@ const jira = source("https://jira.example.org/browse/DEMO-12");
 const slack = source("https://example.slack.com/archives/C12345/p1712345678000000", "slack-thread:T12345/C12345/1712345678.000000");
 const pr = source("https://github.com/example/demo/pull/4");
 
-test("overview classification gives outcomes precedence over the headline", () => {
+test("overview classification prioritizes outcomes, then orphaned records, then the headline", () => {
   for (const kind of ["completed", "abandoned", "not-ours"]) {
-    assert.equal(classify({ outcome: { kind }, headline: "waiting-on-others" }), "resolved");
+    assert.equal(classify({ outcome: { kind }, orphaned: true, headline: "waiting-on-others" }), "resolved");
   }
+  assert.equal(classify({ orphaned: true, headline: "waiting-on-others" }), "archived");
+  assert.equal(classify({ orphaned: true, headline: "needs-agent" }), "archived");
   assert.equal(classify({ outcome: null, headline: "waiting-on-others" }), "waiting-on-others");
   for (const headline of ["needs-user", "needs-agent", undefined]) {
     assert.equal(classify({ headline }), "needs-action");
@@ -61,7 +63,7 @@ test("rows show current status, external unblock or name, and outstanding work b
   assert.equal(card({ ...waiting, nextActors: [] }).meta, "Status");
   assert.equal(card({ ...waiting, outcome: { kind: "completed" } }).meta, "Status");
   assert.equal(card({ status: "Current status" }).meta, "Current status");
-  assert.deepEqual(card({ overdue: ["review"], orphaned: true }).badges, ["overdue", "archived with open work"]);
+  assert.deepEqual(card({ overdue: ["review"], orphaned: true }).badges, ["overdue"]);
   assert.deepEqual(card({}).badges, []);
 });
 
@@ -103,6 +105,36 @@ test("source filter values use their display names", () => {
   );
 });
 
+test("facets count only the visible groups and retain selected zero-count choices", () => {
+  const archived = { orphaned: true, sources: [pr], labels: [label("extra", "archived")] };
+  const views = [records[0], records[1], records[3], archived];
+  const visibleGroups = new Set(["needs-action", "waiting-on-others"]);
+  const selected = { "board/extra": ["archived"] };
+  const values = (menus, key) => menus.flatMap(menu => menu.groups).find(group => group.key === key)?.values;
+
+  const collapsed = facets(views, { visibleGroups, selected });
+  assert.deepEqual(values(collapsed, "source"), [{ value: "jira", count: 1 }, { value: "slack", count: 1 }]);
+  assert.deepEqual(values(collapsed, "where"), [{ value: "C12345", count: 1 }, { value: "DEMO", count: 1 }]);
+  assert.deepEqual(values(collapsed, "board/extra"), [{ value: "archived", count: 0 }]);
+  assert.deepEqual(values(collapsed, "board/single"), [{ value: "fixed", count: 2 }]);
+  assert.deepEqual(filter(views, selected), [archived]);
+
+  visibleGroups.add("resolved");
+  const resolved = facets(views, { visibleGroups, selected });
+  assert.deepEqual(values(resolved, "board/single"), [{ value: "fixed", count: 3 }]);
+  assert.deepEqual(values(resolved, "state").map(choice => choice.value), ["needs-action", "resolved", "waiting-on-others"]);
+
+  visibleGroups.add("archived");
+  const expanded = facets(views, { visibleGroups, selected });
+  assert.deepEqual(values(expanded, "board/extra"), [{ value: "archived", count: 1 }]);
+  assert.deepEqual(values(expanded, "state").map(choice => choice.value), ["archived", "needs-action", "resolved", "waiting-on-others"]);
+  assert.equal(facetValue("state", "archived"), "Archived with open work");
+
+  assert.deepEqual(facets(views, { visibleGroups: new Set(), selected: { state: ["archived"] } }), [
+    { key: "state", label: "State", groups: [{ key: "state", values: [{ value: "archived", count: 0 }] }] },
+  ]);
+});
+
 test("filters OR within a key and AND across keys, without matching missing labels", () => {
   assert.deepEqual(filter(records, { source: ["jira", "slack"], "board/lane": ["alpha"], state: ["needs-action"] }), [records[0]]);
   assert.deepEqual(filter(records, { "board/lane": ["alpha", "beta"], "board/single": ["fixed"] }), records.slice(0, 3));
@@ -121,6 +153,7 @@ test("only resolutions updated in the last seven days appear; ongoing work is no
     { outcome: { kind: "completed" }, updatedAt: "2026-01-09T00:00:00.000Z" },
     { status: "Pending", updatedAt: "2024-01-01T00:00:00.000Z" },
     { headline: "waiting-on-others" },
+    { orphaned: true, updatedAt: "2024-01-01T00:00:00.000Z" },
   ];
-  assert.deepEqual(recent(views, now), [views[0], views[2], views[5], views[6]]);
+  assert.deepEqual(recent(views, now), [views[0], views[2], views[5], views[6], views[7]]);
 });

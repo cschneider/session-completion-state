@@ -6,16 +6,18 @@ const $ = id => document.getElementById(id);
 const project = $("project");
 const status = $("status");
 const filterStorageKey = "overview-filters";
+const collapsibleGroups = new Map(["resolved", "archived"].map(key => [key, $(key).closest("details")]));
 let projectId = "";
 let requestVersion = 0;
 let refreshing = false;
 let visibleRecords = [];
 let facetMenus = [];
+let displayedFacets = "";
 let hasSnapshot = false;
 let displayed = "";
 let projectsSubscribed = false;
 let filterStorageOptions;
-let selectionChanged = false;
+let preferencesChanged = false;
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -29,36 +31,46 @@ function showError(message) {
   $("error").hidden = !message;
 }
 
-function selected() {
-  const values = Object.create(null);
+function preferences() {
+  const selection = Object.create(null);
+  const expanded = new Set();
   for (const [key, encoded] of new URLSearchParams(location.hash.slice(1))) {
-    if (encoded.startsWith("value:")) (values[key] ??= []).push(encoded.slice(6));
+    if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
+    if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
   }
-  return values;
+  return { selection, expanded };
 }
 
-function saveSelection(selection) {
-  selectionChanged = true;
+function savePreferences({ selection, expanded }) {
+  preferencesChanged = true;
   const params = new URLSearchParams();
   for (const [key, values] of Object.entries(selection)) {
     for (const value of values) params.append(key, `value:${value}`);
   }
+  for (const key of expanded) params.append("expanded", key);
   location.hash = params.toString();
 }
 
 function selectValue(key, value, checked) {
-  const selection = selected();
+  const state = preferences();
+  const { selection } = state;
   const choices = new Set(selection[key]);
   if (checked) choices.add(value);
   else choices.delete(value);
   selection[key] = [...choices];
-  saveSelection(selection);
+  savePreferences(state);
 }
 
 const menuKey = key => key.includes("/") ? "labels" : key;
 
-function renderFacets(records) {
-  facetMenus = facets(records).map(({ key, label, groups }) => {
+function renderFacets(menus) {
+  const snapshot = JSON.stringify(menus);
+  if (snapshot === displayedFacets) return;
+  displayedFacets = snapshot;
+  const previous = new Map(facetMenus.map(menu => [menu.key, menu]));
+  const focused = document.activeElement;
+  let nextFocus;
+  facetMenus = menus.map(({ key, label, groups }) => {
     const dropdown = node("details", "", "facet");
     const summary = node("summary", label);
     const menu = node("div", "", "facet-options");
@@ -80,9 +92,18 @@ function renderFacets(records) {
       menu.append(field);
     }
     dropdown.append(summary, menu);
+    const prior = previous.get(key);
+    if (prior) {
+      dropdown.open = prior.dropdown.open;
+      if (prior.dropdown.contains(focused)) {
+        const choice = prior.options.find(option => option.input === focused);
+        nextFocus = options.find(option => choice && option.key === choice.key && option.value === choice.value)?.input ?? summary;
+      }
+    }
     return { key, label, dropdown, summary, options };
   });
   $("facets").replaceChildren(...facetMenus.map(({ dropdown }) => dropdown));
+  if (focused && !focused.isConnected) (nextFocus ?? facetMenus[0]?.summary ?? $("refresh")).focus();
 }
 
 function renderSelection(selection) {
@@ -173,7 +194,13 @@ function renderRow(view) {
 }
 
 function renderResults() {
-  const selection = selected();
+  const { selection, expanded } = preferences();
+  const visibleGroups = new Set(Object.keys(columns));
+  for (const [key, details] of collapsibleGroups) {
+    details.open = expanded.has(key);
+    if (!details.open) visibleGroups.delete(key);
+  }
+  renderFacets(facets(visibleRecords, { visibleGroups, selected: selection }));
   renderSelection(selection);
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
@@ -195,7 +222,6 @@ function setRecords(records) {
     return;
   }
   displayed = snapshot;
-  renderFacets(visibleRecords);
   renderResults();
 }
 
@@ -253,7 +279,6 @@ function selectProject(id) {
   hasSnapshot = false;
   $("refresh").disabled = !id;
   $("groups").hidden = true;
-  $("resolved-heading").closest("details").open = false;
   setRecords([]);
   if (id) void refresh();
 }
@@ -262,9 +287,16 @@ project.addEventListener("change", () => selectProject(project.value));
 $("refresh").addEventListener("click", refresh);
 $("clear").addEventListener("click", event => {
   event.preventDefault();
-  saveSelection({});
-  (facetMenus[0]?.summary ?? $("refresh")).focus();
+  savePreferences({ ...preferences(), selection: {} });
 });
+for (const key of collapsibleGroups.keys()) {
+  $(`${key}-heading`).addEventListener("click", event => {
+    event.preventDefault();
+    const state = preferences();
+    if (!state.expanded.delete(key)) state.expanded.add(key);
+    savePreferences(state);
+  });
+}
 document.addEventListener("click", event => {
   for (const { dropdown } of facetMenus) {
     if (!dropdown.contains(event.target)) dropdown.open = false;
@@ -280,7 +312,7 @@ document.addEventListener("keydown", event => {
   }
 });
 window.addEventListener("hashchange", () => {
-  selectionChanged = true;
+  preferencesChanged = true;
   renderResults();
   // The host can remount the page with a fresh URL (including relay srcdoc frames).
   void host.storage.set(filterStorageKey, location.hash, filterStorageOptions).catch(() => {});
@@ -293,7 +325,7 @@ host.onReady(({ theme, directory, features }) => {
   filterStorageOptions = features?.deviceStorage ? { scope: "device" } : undefined;
   if (!location.hash) {
     void host.storage.get(filterStorageKey, filterStorageOptions).then(hash => {
-      if (!selectionChanged && !location.hash && typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
+      if (!preferencesChanged && !location.hash && typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
     }).catch(() => {});
   }
   void host.onProjects(({ state, projects }) => {
