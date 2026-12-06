@@ -154,6 +154,47 @@ test("the store migrates v1 data, indexes sources, tracks session state and expo
   await rm(dir, { recursive: true, force: true });
 });
 
+test("deleting a record removes its data and notifies consumers after commit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "completion-delete-"));
+  const path = join(dir, "completion.sqlite");
+  const store = openStore(path);
+  const reader = openStore(path);
+  try {
+    store.seed("deleted", "board", { source }, now);
+    const record = store.apply("deleted", 1, { op: "status", status: "Working", reason: "Started" }, "agent", now);
+    store.reportSession("deleted", "opencode", "archived", now);
+    store.seed("kept", "board", { source: { ...source, url: "https://example.test/issue/2", identity: "tracker:2" } }, now);
+    const kept = reader.export("kept");
+    const cursor = reader.changes().at(-1).cursor;
+    const notifications = [];
+    store.subscribe((session, revision) => notifications.push([session, revision, reader.read(session)]));
+
+    assert.equal(store.deleteRecord("unknown", later), false);
+    assert.deepEqual(reader.changes(cursor), []);
+    assert.equal(store.deleteRecord("deleted", later), true);
+    assert.equal(store.deleteRecord("deleted", later), false);
+    assert.equal(reader.read("deleted"), null);
+    assert.equal(reader.view("deleted"), null);
+    assert.deepEqual(reader.history("deleted"), []);
+    assert.deepEqual(reader.list().map(view => view.session), ["kept"]);
+    assert.deepEqual(reader.lookup({ identity: source.identity }), []);
+    assert.deepEqual(reader.lookup({ url: source.url }), []);
+    assert.throws(() => reader.export("deleted"), /No completion record/);
+    const keptAfterwards = reader.export("kept");
+    assert.deepEqual(keptAfterwards, { ...kept, exportedAt: keptAfterwards.exportedAt });
+    assert.deepEqual(reader.changes(cursor), [{ cursor: cursor + 1, session: "deleted", kind: "deleted", revision: record.revision }]);
+    assert.deepEqual(notifications, [["deleted", record.revision, null]]);
+
+    store.seed("deleted", "board", { source }, later);
+    assert.equal(reader.view("deleted").sessionState, null, "deletion clears session metadata");
+    assert.equal(reader.history("deleted").length, 1, "re-creating the record starts a fresh history");
+  } finally {
+    reader.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("the shared store location adopts the legacy database only by default", async () => {
   const home = await mkdtemp(join(tmpdir(), "completion-home-"));
   try {
@@ -209,27 +250,21 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
   }
 });
 
-function fakeOpenCode() {
+function fakeOpenCode(subscribe = async function* () {}) {
   const hooks = [];
   const tools = new Map();
-  const events = [];
-  let release;
   const host = {
     session: { hook: async (name, callback) => hooks.push([name, callback]) },
     tool: { transform: async transform => transform({ add: tool => tools.set(tool.name, tool) }) },
-    event: { subscribe: ({ signal }) => ({ async *[Symbol.asyncIterator]() {
-      for (const event of events) yield event;
-      await new Promise(resolve => { release = resolve; signal.addEventListener("abort", resolve); });
-    } }) },
+    event: { subscribe },
   };
-  return { host, hooks, tools, events, release: () => release?.() };
+  return { host, hooks, tools };
 }
 
-test("the OpenCode plugin exposes the shared tools and records session lifecycle", async () => {
+test("the OpenCode plugin exposes the shared tools", async () => {
   const dir = await mkdtemp(join(tmpdir(), "completion-opencode-"));
   process.env.COMPLETION_STATE_DIR = dir;
   const fake = fakeOpenCode();
-  fake.events.push({ type: "session.archived", data: { sessionID: "ses_one" } }, { type: "session.deleted", data: {} });
   let dispose;
   try {
     dispose = await plugin.setup(fake.host);
@@ -260,7 +295,6 @@ test("the OpenCode plugin exposes the shared tools and records session lifecycle
     const broken = { api: { read: () => ({}) }, store: { read: () => ({}), reportSession() { throw new Error("disk"); } } };
     assert.throws(() => run(broken, "completion_read", "ses_x"), /disk/);
   } finally {
-    fake.release();
     dispose?.();
     delete process.env.COMPLETION_STATE_DIR;
   }
@@ -269,6 +303,37 @@ test("the OpenCode plugin exposes the shared tools and records session lifecycle
     assert.equal(store.view("ses_one").harness, "opencode");
   } finally {
     store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("OpenCode archive and unarchive preserve the record; deletion removes it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "completion-opencode-delete-"));
+  process.env.COMPLETION_STATE_DIR = dir;
+  const store = openStore(join(dir, "completion.sqlite"));
+  const session = "ses_lifecycle";
+  const types = ["session.archived", "session.unarchived", "session.deleted"];
+  const views = [];
+  const { host } = fakeOpenCode(async function* (options) {
+    for (const type of types.filter(type => options.types.includes(type))) {
+      yield { type, data: { sessionID: session } };
+      views.push(store.view(session));
+    }
+  });
+  let dispose;
+  try {
+    store.apply(session, 0, { op: "criterion", id: "verify", statement: "Verify the result", local: true,
+      check: "judgment", reason: "Started" }, "agent", now);
+    dispose = await plugin.setup(host);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(views.length, 3);
+    assert.deepEqual(views.slice(0, 2).map(view => [view.sessionState, view.orphaned]), [["archived", true], ["active", false]]);
+    assert.equal(views[2], null);
+    assert.equal(store.changes().at(-1).kind, "deleted");
+  } finally {
+    dispose?.();
+    store.close();
+    delete process.env.COMPLETION_STATE_DIR;
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -345,10 +410,11 @@ test("OpenCode continuation follows successful idle turns with a bounded, dedupl
   assert.equal(sent.length, 3);
 });
 
-test("the consumer CLI seeds, looks up and lists records", async () => {
+test("the consumer CLI seeds, looks up and lists records and exposes deletion changes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "completion-cli-"));
-  const cli = (...args) => JSON.parse(execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning",
-    ".github/extensions/completion/cli.mjs", ...args], { env: { ...process.env, COMPLETION_STATE_DIR: dir }, encoding: "utf8" }));
+  const command = (...args) => execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning",
+    ".github/extensions/completion/cli.mjs", ...args], { env: { ...process.env, COMPLETION_STATE_DIR: dir }, encoding: "utf8" });
+  const cli = (...args) => JSON.parse(command(...args));
   try {
     const seeded = cli("seed", "s1", "--consumer", "board", "--source-url", source.url, "--source-kind", "work-item",
       "--source-ask", "Fix", "--source-identity", "tracker:1", "--label", "queue=support", "--writable", "owner", "--guidance", "skill:board-item");
@@ -358,6 +424,18 @@ test("the consumer CLI seeds, looks up and lists records", async () => {
     assert.equal(cli("export", "s1").record.revision, 1);
     assert.throws(() => execFileSync(process.execPath, [".github/extensions/completion/cli.mjs", "view"],
       { env: { ...process.env, COMPLETION_STATE_DIR: dir }, stdio: "pipe" }), /Missing session/);
+    const store = openStore(join(dir, "completion.sqlite"));
+    try {
+      assert.equal(store.deleteRecord("s1"), true);
+    } finally {
+      store.close();
+    }
+    assert.equal(cli("view", "s1"), null);
+    assert.deepEqual(cli("lookup", "--identity", "tracker:1"), []);
+    assert.deepEqual(cli("lookup", "--url", source.url), []);
+    const changes = command("changes").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(changes.map(({ session, kind, revision }) => [session, kind, revision]),
+      [["s1", "record", 1], ["s1", "deleted", 1]]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

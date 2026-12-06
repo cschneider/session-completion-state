@@ -113,7 +113,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived or deleted, `active` when unarchived | Opt-in synthetic follow-up after a successful turn |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn |
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
@@ -406,6 +406,10 @@ stateDiagram-v2
 - The adapter reports whether the session is active, idle or archived. A record whose session
   is archived with unresolved criteria stays visible as orphaned. The user can record its
   outcome in the Completion panel without the session.
+- When OpenCode reports a session deletion, the store removes its record, history, goal-source
+  index entries and session metadata in one transaction. The same transaction publishes a
+  `deleted` change with the last record revision, so consumers can evict cached views and the
+  deleted session no longer owns its goal sources.
 
 ### Bounded autonomous continuation
 

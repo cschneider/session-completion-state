@@ -16,7 +16,8 @@ export const GUIDE = `Session Completion State is available. Use completion_read
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
 - When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn. State what remains when you stop.`;
 const SESSION = /^ses[\w-]{1,160}$/;
-const LIFECYCLE = { "session.archived": "archived", "session.deleted": "archived", "session.unarchived": "active" };
+const LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active" };
+const DELETED = "session.deleted";
 const SUCCEEDED = "session.execution.succeeded";
 
 let shared;
@@ -47,9 +48,13 @@ export function run(state, name, session, args) {
 
 async function lifecycle(state, host, signal) {
   try {
-    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), SUCCEEDED], signal })) {
+    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), DELETED, SUCCEEDED], signal })) {
       const session = event.data?.sessionID;
       if (typeof session !== "string" || !SESSION.test(session)) continue;
+      if (event.type === DELETED) {
+        state.store.deleteRecord(session);
+        continue;
+      }
       const record = state.store.read(session);
       if (!record) continue;
       if (event.type === SUCCEEDED) {

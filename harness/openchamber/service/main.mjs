@@ -730,6 +730,23 @@ function openStore(path) {
       requireThat(Number.isSafeInteger(after) && after >= 0, "Invalid change cursor.");
       return db.prepare("SELECT cursor, session, kind, revision FROM changes WHERE cursor > ? ORDER BY cursor LIMIT 100").all(after).map((row) => ({ ...row }));
     },
+    /** Removes a deleted session's completion data and publishes a change for consumers. */
+    deleteRecord(session, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
+      const record = transaction(() => {
+        const record2 = read(session);
+        if (!record2) return null;
+        db.prepare("DELETE FROM history WHERE session=?").run(session);
+        db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+        db.prepare("DELETE FROM sessions WHERE session=?").run(session);
+        db.prepare("DELETE FROM records WHERE session=?").run(session);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'deleted', ?, ?)").run(session, record2.revision, now);
+        return record2;
+      });
+      if (!record) return false;
+      notify(session, record.revision);
+      return true;
+    },
     /** Records what the harness reports about a session; it is not part of the completion record. */
     reportSession(session, harness, state, now = (/* @__PURE__ */ new Date()).toISOString()) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");

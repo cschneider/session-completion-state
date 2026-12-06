@@ -134,6 +134,10 @@ $completion changes --follow
 `view` and `export` print one record's view or a read-only snapshot with its history. The same
 functions are available in process from `store.mjs` through `openStore(databasePath())`.
 
+In OpenCode, archiving a session keeps its completion record. Deleting a session removes the
+record and its history, releases its goal sources from lookup, and emits a `deleted` entry in
+`changes` with the record's last revision so consumers can discard cached views.
+
 ## Develop
 
 With Node.js 22.13 or later:
