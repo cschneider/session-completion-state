@@ -53,6 +53,14 @@ function summarize(record, now) {
 function view(record, { session, harness = null, sessionState = null, updatedAt = null } = {}, now) {
   const summary = summarize(record, now);
   const pending = record.criteria.filter(unresolved);
+  const endStates = /* @__PURE__ */ new Map();
+  for (const criterion of record.criteria) {
+    if (!active(criterion) || !criterion.endState) continue;
+    const state = RESULTS.includes(criterion.verdict?.result) ? "met" : "open";
+    for (const { source } of criterion.refs) {
+      if (endStates.get(source) !== "open") endStates.set(source, state);
+    }
+  }
   return {
     session,
     harness,
@@ -92,7 +100,9 @@ function view(record, { session, harness = null, sessionState = null, updatedAt 
       url: s.url,
       identity: s.identity ?? null,
       role: s.role,
-      removed: s.removed
+      removed: s.removed,
+      ask: s.ask,
+      endState: endStates.get(s.id) ?? null
     }))
   };
 }

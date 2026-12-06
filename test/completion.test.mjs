@@ -9,7 +9,7 @@ import { adapter } from "../.github/extensions/completion/adapter.mjs";
 import { recordWarnings, sessionApi, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { servePanel } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
-import { initial, summarize, transition } from "../.github/extensions/completion/core.mjs";
+import { initial, summarize, transition, view } from "../.github/extensions/completion/core.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 
 const now = "2026-01-01T00:00:00Z";
@@ -104,6 +104,31 @@ test("posting the answer leaves completion pending until closure; a new question
   assert.equal(r.outcome, null);
   assert.equal(r.criteria[1].state, "met");
   assert.throws(() => apply(r, { op: "outcome", kind: "completed" }), /Unresolved/);
+});
+
+test("consumer views expose source asks and the current end-state verdicts", () => {
+  let r = workItem(workItem(initial(), "issue"), "follow-up");
+  const states = () => view(r).sources.map(source => source.endState);
+  const refs = [{ source: "issue", anchor: "status" }, { source: "follow-up", anchor: "status" }];
+  assert.equal(view(r).sources[0].ask, "Confirm recovery");
+  r = apply(r, criterion("verified", { refs }));
+  assert.deepEqual(states(), [null, null]);
+  r = apply(r, criterion("closed", { refs, endState: true }));
+  assert.deepEqual(states(), ["open", "open"]);
+  r = apply(r, verdict("closed"));
+  assert.deepEqual(states(), ["met", "met"]);
+  r = apply(r, { op: "recheck", id: "closed" });
+  assert.deepEqual(states(), ["open", "open"]);
+  r = apply(r, verdict("closed", { criterionRevision: 2, result: "waived" }), "user");
+  assert.deepEqual(states(), ["met", "met"]);
+  r = apply(r, criterion("confirmed", { refs: [refs[0]], endState: true }));
+  assert.deepEqual(states(), ["open", "met"]);
+  r = apply(r, { op: "retire", id: "confirmed" }, "user");
+  assert.deepEqual(states(), ["met", "met"]);
+  r = apply(r, { op: "remove-source", id: "follow-up" }, "user");
+  assert.deepEqual(states(), ["met", null]);
+  r = apply(r, { op: "retire", id: "closed" }, "user");
+  assert.deepEqual(states(), [null, null]);
 });
 
 test("customer request can advance the fix handoff while remediation waits", () => {

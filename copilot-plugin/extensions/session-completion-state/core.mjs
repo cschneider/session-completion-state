@@ -49,6 +49,15 @@ export function summarize(record, now) {
 export function view(record, { session, harness = null, sessionState = null, updatedAt = null } = {}, now) {
   const summary = summarize(record, now);
   const pending = record.criteria.filter(unresolved);
+  const endStates = new Map();
+  for (const criterion of record.criteria) {
+    if (!active(criterion) || !criterion.endState) continue;
+    const state = RESULTS.includes(criterion.verdict?.result) ? "met" : "open";
+    for (const { source } of criterion.refs) {
+      // A settled criterion cannot hide another open end-state requirement for the same source.
+      if (endStates.get(source) !== "open") endStates.set(source, state);
+    }
+  }
   return {
     session, harness, sessionState, updatedAt, revision: record.revision, status: record.status,
     goal: record.goal ?? null,
@@ -61,7 +70,7 @@ export function view(record, { session, harness = null, sessionState = null, upd
     groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
       complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
     sources: record.sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, identity: s.identity ?? null,
-      role: s.role, removed: s.removed })),
+      role: s.role, removed: s.removed, ask: s.ask, endState: endStates.get(s.id) ?? null })),
   };
 }
 

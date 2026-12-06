@@ -1593,6 +1593,8 @@
     ["other", "Other"],
     ["none", "No source"]
   ]);
+  var chipTags = { jira: "Jira", slack: "Slack", "github-pr": "PR", "github-issue": "Issue", other: "Link" };
+  var visibleChipLimit = 5;
   var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
@@ -1606,39 +1608,68 @@
       return updated >= now - week && updated <= now;
     });
   }
-  function sourceInfo(view) {
-    const source = view.sources?.find((item) => item.role === "initiating" && !item.removed);
+  function initiatingSource(view) {
+    return view.sources?.find((item) => item.role === "initiating" && !item.removed);
+  }
+  function sourceInfo(source, labels = []) {
     if (!source) return { type: "none" };
     const { url, identity = "" } = source;
     const parsed = URL.parse(url);
     const path = parsed?.pathname ?? "";
+    const host2 = parsed?.hostname;
     const jiraKey = /(?:^|\/)browse\/([A-Z][A-Z0-9_]*-\d+)(?:\/|$)/i.exec(path)?.[1];
     const github = /^\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)(?:\/|$)/.exec(path);
     const provider = identity?.split(":", 1)[0];
     if (provider === "jira-issue" || path.includes("/browse/")) {
-      return { url, type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey };
+      return { type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey, name: jiraKey ?? host2 };
     }
     if (provider === "slack-thread" || /(?:^|\.)slack\.com$/i.test(parsed?.hostname ?? "")) {
       const channelId = /^[CGD][A-Z0-9]{2,}$/;
-      const where = provider === "slack-thread" ? identity.split(/[:/]/).find((part) => channelId.test(part)) : void 0;
+      const channelLabel = labels.find(({ id: id2, value }) => id2 === "channel" && /^#[\w.-]{1,80}$/.test(value))?.value;
       const names = [
         /(?:^|[:/])#([a-z0-9_-]+)(?:$|[:/])/i.exec(identity ?? "")?.[1],
         parsed?.searchParams.get("channel"),
         parsed?.hash.slice(1),
         /\/(?:archives|channels|messages)\/(?:%23)?([^/]+)/i.exec(path)?.[1]
       ];
+      const identityParts = provider === "slack-thread" ? identity.split(/[:/]/) : [];
+      const id = [...identityParts, ...names].find((value) => value && channelId.test(value));
       const name = names.find((value) => value && /^[a-z0-9_-]+$/i.test(value) && !channelId.test(value));
-      return { url, type: "slack", where, label: name ? `#${name}` : void 0 };
+      const label = channelLabel ?? (name ? `#${name}` : void 0);
+      return { type: "slack", where: channelLabel ?? id, label, name: channelLabel ?? id ?? label ?? host2 };
     }
     if (provider === "github-pr" || provider === "github-issue" || github) {
       const [, repo, kind, number] = github ?? [];
       const type = kind === "pull" || !kind && provider === "github-pr" ? "github-pr" : "github-issue";
-      return { url, type, where: repo, label: repo ? `${repo}#${number}` : void 0 };
+      return {
+        type,
+        where: repo,
+        label: repo ? `${repo}#${number}` : void 0,
+        name: repo ? `${repo.split("/")[1]}#${number}` : host2
+      };
     }
-    return { url, type: "other" };
+    return { type: "other", name: host2 };
+  }
+  function sourceChips(view, initiating, primaryInfo) {
+    const added = (view.sources ?? []).filter((source) => !source.removed && source !== initiating);
+    const ordered = initiating ? [initiating, ...added] : added;
+    const chips = ordered.map((source) => {
+      const primary = source === initiating;
+      const { type, name } = primary ? primaryInfo : sourceInfo(source);
+      return {
+        tag: chipTags[type],
+        name: name ?? "Source",
+        url: source.url,
+        ask: source.ask,
+        primary,
+        met: source.endState === "met"
+      };
+    });
+    return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
   }
   function card(view) {
-    const { url, label, type } = sourceInfo(view);
+    const initiating = initiatingSource(view);
+    const info = sourceInfo(initiating, view.labels);
     const goal = titleText(view.goal, view.session);
     const status2 = titleText(view.status, view.session);
     const firstSentence = sentences.segment(status2).containing(0)?.segment.trim() ?? "";
@@ -1654,12 +1685,12 @@
     if (view.overdue?.length) badges.push("overdue");
     return {
       session: view.session,
-      title: [label, title].filter(Boolean).join(" \xB7 "),
+      title: [info.label, title].filter(Boolean).join(" \xB7 "),
       meta: classify(view) === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
-      source: type === "none" ? void 0 : facetValue("source", type),
+      source: info.type === "none" ? void 0 : facetValue("source", info.type),
       updatedAt: view.updatedAt,
       badges,
-      url
+      ...sourceChips(view, initiating, info)
     };
   }
   function titleText(text, session) {
@@ -1668,7 +1699,7 @@
   }
   var groupKey = (label) => `${label.namespace}/${label.id}`;
   function valuesFor(view) {
-    const { type, where } = sourceInfo(view);
+    const { type, where } = sourceInfo(initiatingSource(view), view.labels);
     const values = /* @__PURE__ */ new Map([["source", type], ["state", classify(view)]]);
     if (where) values.set("where", where);
     for (const label of view.labels ?? []) values.set(groupKey(label), label.value);
@@ -1721,6 +1752,7 @@
   var status = $("status");
   var filterStorageKey = "overview-filters";
   var collapsibleGroups = new Map(["resolved", "archived"].map((key) => [key, $(key).closest("details")]));
+  var expandedSources = /* @__PURE__ */ new Set();
   var projectId = "";
   var requestVersion = 0;
   var refreshing = false;
@@ -1856,8 +1888,27 @@
       time.textContent = `${count} ${label}${label === "day" && count !== 1 ? "s" : ""} ago`;
     }
   }
+  function renderSourceChip({ tag, name, url, ask, primary, met }) {
+    const source = URL.parse(url);
+    const canOpen = source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
+    const chip = node(canOpen ? "button" : "span", "", "chip source-chip");
+    if (primary) chip.classList.add("source-chip-primary");
+    chip.title = [url, ask].filter(Boolean).join("\n");
+    chip.append(node("span", tag, "source-chip-tag"), node("span", name));
+    if (met) {
+      const check = node("span", "\u2713", "source-chip-met");
+      check.setAttribute("role", "img");
+      check.setAttribute("aria-label", "End state met");
+      chip.append(check);
+    }
+    if (canOpen) {
+      chip.type = "button";
+      chip.addEventListener("click", () => host.openUrl(source.href).catch((error) => showError(error.message)));
+    }
+    return chip;
+  }
   function renderRow(view) {
-    const { session, title, meta, badges, url, source: sourceName, updatedAt } = card(view);
+    const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
     const entry = node("article", "", "record-row");
     const tag = node("span", sourceName, "source-tag");
     const text = node("div", "", "record-text");
@@ -1873,6 +1924,30 @@
       line.title = meta;
       text.append(line);
     }
+    if (chips.length) {
+      const sources = node("div", "", "source-chips");
+      sources.setAttribute("role", "group");
+      sources.setAttribute("aria-label", "Sources");
+      sources.append(...chips.map(renderSourceChip));
+      if (overflow.length) {
+        const extra = overflow.map(renderSourceChip);
+        const toggle = node("button", "", "chip source-chip");
+        toggle.type = "button";
+        const update = () => {
+          const expanded = expandedSources.has(session);
+          toggle.textContent = expanded ? "Show fewer" : `+${overflow.length} more`;
+          toggle.setAttribute("aria-expanded", String(expanded));
+          for (const chip of extra) chip.hidden = !expanded;
+        };
+        toggle.addEventListener("click", () => {
+          if (!expandedSources.delete(session)) expandedSources.add(session);
+          update();
+        });
+        update();
+        sources.append(toggle, ...extra);
+      }
+      text.append(sources);
+    }
     const footer = node("footer");
     for (const badge of badges) footer.append(node("span", badge, "badge"));
     if (Number.isFinite(Date.parse(updatedAt))) {
@@ -1880,18 +1955,6 @@
       time.dateTime = new Date(updatedAt).toISOString();
       time.title = new Date(updatedAt).toLocaleString();
       footer.append(time);
-    }
-    const source = URL.parse(url);
-    if (source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password) {
-      const link = node("a", "source");
-      link.href = source.href;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        host.openUrl(source.href).catch((error) => showError(error.message));
-      });
-      footer.append(link);
     }
     entry.append(tag, text, footer);
     return entry;
@@ -1971,6 +2034,7 @@
   function selectProject(id) {
     if (id === projectId) return;
     projectId = id;
+    expandedSources.clear();
     requestVersion++;
     refreshing = false;
     hasSnapshot = false;
@@ -2014,7 +2078,10 @@
     });
   });
   host.onReady(({ theme, directory, features }) => {
-    document.documentElement.dataset.colorMode = theme.mode;
+    const root = document.documentElement;
+    root.dataset.colorMode = theme.mode;
+    root.style.setProperty("--source-primary", theme.tokens?.primary ?? "");
+    root.style.setProperty("--source-success", theme.tokens?.successText ?? "");
     if (projectsSubscribed) return;
     projectsSubscribed = true;
     filterStorageOptions = features?.deviceStorage ? { scope: "device" } : void 0;

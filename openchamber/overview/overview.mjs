@@ -7,6 +7,7 @@ const project = $("project");
 const status = $("status");
 const filterStorageKey = "overview-filters";
 const collapsibleGroups = new Map(["resolved", "archived"].map(key => [key, $(key).closest("details")]));
+const expandedSources = new Set();
 let projectId = "";
 let requestVersion = 0;
 let refreshing = false;
@@ -152,8 +153,28 @@ function updateTimes(now = Date.now()) {
   }
 }
 
+function renderSourceChip({ tag, name, url, ask, primary, met }) {
+  const source = URL.parse(url);
+  const canOpen = source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
+  const chip = node(canOpen ? "button" : "span", "", "chip source-chip");
+  if (primary) chip.classList.add("source-chip-primary");
+  chip.title = [url, ask].filter(Boolean).join("\n");
+  chip.append(node("span", tag, "source-chip-tag"), node("span", name));
+  if (met) {
+    const check = node("span", "✓", "source-chip-met");
+    check.setAttribute("role", "img");
+    check.setAttribute("aria-label", "End state met");
+    chip.append(check);
+  }
+  if (canOpen) {
+    chip.type = "button";
+    chip.addEventListener("click", () => host.openUrl(source.href).catch(error => showError(error.message)));
+  }
+  return chip;
+}
+
 function renderRow(view) {
-  const { session, title, meta, badges, url, source: sourceName, updatedAt } = card(view);
+  const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
   const entry = node("article", "", "record-row");
   const tag = node("span", sourceName, "source-tag");
   const text = node("div", "", "record-text");
@@ -169,6 +190,30 @@ function renderRow(view) {
     line.title = meta;
     text.append(line);
   }
+  if (chips.length) {
+    const sources = node("div", "", "source-chips");
+    sources.setAttribute("role", "group");
+    sources.setAttribute("aria-label", "Sources");
+    sources.append(...chips.map(renderSourceChip));
+    if (overflow.length) {
+      const extra = overflow.map(renderSourceChip);
+      const toggle = node("button", "", "chip source-chip");
+      toggle.type = "button";
+      const update = () => {
+        const expanded = expandedSources.has(session);
+        toggle.textContent = expanded ? "Show fewer" : `+${overflow.length} more`;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        for (const chip of extra) chip.hidden = !expanded;
+      };
+      toggle.addEventListener("click", () => {
+        if (!expandedSources.delete(session)) expandedSources.add(session);
+        update();
+      });
+      update();
+      sources.append(toggle, ...extra);
+    }
+    text.append(sources);
+  }
   const footer = node("footer");
   for (const badge of badges) footer.append(node("span", badge, "badge"));
   if (Number.isFinite(Date.parse(updatedAt))) {
@@ -176,18 +221,6 @@ function renderRow(view) {
     time.dateTime = new Date(updatedAt).toISOString();
     time.title = new Date(updatedAt).toLocaleString();
     footer.append(time);
-  }
-  const source = URL.parse(url);
-  if (source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password) {
-    const link = node("a", "source");
-    link.href = source.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.addEventListener("click", event => {
-      event.preventDefault();
-      host.openUrl(source.href).catch(error => showError(error.message));
-    });
-    footer.append(link);
   }
   entry.append(tag, text, footer);
   return entry;
@@ -274,6 +307,7 @@ async function refresh() {
 function selectProject(id) {
   if (id === projectId) return;
   projectId = id;
+  expandedSources.clear();
   requestVersion++;
   refreshing = false;
   hasSnapshot = false;
@@ -319,7 +353,10 @@ window.addEventListener("hashchange", () => {
 });
 
 host.onReady(({ theme, directory, features }) => {
-  document.documentElement.dataset.colorMode = theme.mode;
+  const root = document.documentElement;
+  root.dataset.colorMode = theme.mode;
+  root.style.setProperty("--source-primary", theme.tokens?.primary ?? "");
+  root.style.setProperty("--source-success", theme.tokens?.successText ?? "");
   if (projectsSubscribed) return;
   projectsSubscribed = true;
   filterStorageOptions = features?.deviceStorage ? { scope: "device" } : undefined;
