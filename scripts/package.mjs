@@ -9,7 +9,6 @@ import { parseManifest } from "@openchamber/sdk/schemas";
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
 const { version, license, description } = pkg;
 const source = ".github/extensions/completion";
-const skill = "skills/completion-criteria";
 const copilot = "dist/copilot-plugin";
 const chamber = "dist/openchamber-extension";
 const stamp = `${JSON.stringify({ version }, null, 2)}\n`;
@@ -17,9 +16,10 @@ await rm("dist", { recursive: true, force: true });
 await Promise.all([`${copilot}/extensions/session-completion-state`, `${chamber}/plugin`, `${chamber}/panel`, `${chamber}/overview`, `${chamber}/service`]
   .map(dir => mkdir(dir, { recursive: true })));
 
-async function addSkill(root) {
-  await cp(skill, `${root}/skills/completion-criteria`, { recursive: true });
-  await writeFile(`${root}/skills/completion-criteria/version.json`, stamp);
+async function addSkill(root, name) {
+  const destination = `${root}/skills/${name}`;
+  await cp(`skills/${name}`, destination, { recursive: true });
+  await writeFile(`${destination}/version.json`, stamp);
 }
 
 const extensionFiles = ["extension.mjs", "adapter.mjs", "api.mjs", "cli.mjs", "core.mjs", "paths.mjs", "server.mjs", "stop.mjs",
@@ -36,7 +36,8 @@ if (!overviewPage.includes('src="overview.js"')) throw new Error("overview.html 
 await Promise.all([
   ...extensionFiles.map(file => cp(`${source}/${file}`, `${copilot}/extensions/session-completion-state/${file}`)),
   writeFile(`${copilot}/extensions/session-completion-state/version.json`, stamp),
-  addSkill(copilot),
+  addSkill(copilot, "completion-criteria"),
+  addSkill(copilot, "completion-overview"),
   cp("LICENSE", `${copilot}/LICENSE`),
   writeFile(`${copilot}/plugin.json`, `${JSON.stringify({ name: "session-completion-state", description, version, license,
     extensions: "extensions/", skills: "skills/" }, null, 2)}\n`),
@@ -51,7 +52,7 @@ await Promise.all([
     outfile: `${chamber}/overview/overview.js` }),
   writeFile(`${chamber}/overview/index.html`, overviewPage),
   cp(`${source}/overview.css`, `${chamber}/overview/overview.css`),
-  addSkill(chamber),
+  addSkill(chamber, "completion-criteria"),
   cp("LICENSE", `${chamber}/LICENSE`),
   cp("node_modules/@openchamber/sdk/LICENSE", `${chamber}/LICENSE-openchamber-sdk`),
 ]);

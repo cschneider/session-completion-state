@@ -544,7 +544,7 @@ test("the skill check and record warnings are advisory", async () => {
   }
 });
 
-test("every packaged copy of the skill matches the source", async () => {
+test("every packaged copy of the completion-criteria skill matches the source", async () => {
   const expected = await readFile("skills/completion-criteria/SKILL.md", "utf8");
   assert.match(expected, /^---\nname: completion-criteria\n/);
   assert.equal(await readFile("copilot-plugin/skills/completion-criteria/SKILL.md", "utf8"), expected);
@@ -572,4 +572,15 @@ test("every packaged copy of the skill matches the source", async () => {
     ["session-completion-state", "release", "copilot-plugin"],
     ["session-completion-state-next", "next", "copilot-plugin"],
   ]);
+});
+
+test("only the Copilot plugin includes the completion-overview skill", async () => {
+  const name = "completion-overview";
+  const expected = await readFile(`skills/${name}/SKILL.md`, "utf8");
+  const { version, openchamber } = JSON.parse(await readFile("package.json", "utf8"));
+  const copilotSkill = `copilot-plugin/skills/${name}`;
+  assert.match(expected, /^---\nname: completion-overview\n/);
+  assert.equal(await readFile(`${copilotSkill}/SKILL.md`, "utf8"), expected);
+  assert.equal(JSON.parse(await readFile(`${copilotSkill}/version.json`, "utf8")).version, version);
+  assert.equal(existsSync(`${openchamber.contributes.skills}/${name}`), false);
 });
