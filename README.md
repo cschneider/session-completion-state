@@ -103,6 +103,12 @@ Select a row's title to open that session in Copilot Desktop. Rows without a Cop
 session link, or whose opener reports a failure, show a selectable session ID and a **Copy
 session ID** button.
 
+A deleted Copilot session's row shows **Session missing** in its existing group. Its record
+continues to claim its sources by URL and identity until you select **Remove record** and confirm
+in the overview. This removes the completion record and its history from the shared store.
+Records are never removed automatically in Copilot. If the local session state cannot be checked,
+the overview leaves the record available and does not offer removal.
+
 If the skill is missing or from another release, `completion_read` returns a setup warning and the
 tools keep working.
 

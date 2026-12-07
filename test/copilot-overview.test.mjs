@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { chromium } from "playwright-core";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
-import { overviewActions } from "../.github/extensions/completion/overview-actions.mjs";
+import { copilotSessionExists, overviewActions } from "../.github/extensions/completion/overview-actions.mjs";
 import { facets, filter } from "../.github/extensions/completion/overview.mjs";
 import { serveOverview } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
@@ -18,6 +18,7 @@ const copilot = "10000000-0000-4000-8000-000000000001";
 const waiting = "10000000-0000-4000-8000-000000000002";
 const resolved = "10000000-0000-4000-8000-000000000003";
 const archived = "10000000-0000-4000-8000-000000000004";
+const other = "10000000-0000-4000-8000-000000000005";
 const now = "2025-01-01T00:00:00Z";
 
 function record(store, id, goal, next) {
@@ -42,14 +43,37 @@ function fixture(store) {
   record(store, "ses_unknown", "Unclassified work");
 }
 
-test("Copilot overview reads only Copilot records and derives the repository facet without exposing paths", t => {
+test("Copilot session existence uses COPILOT_HOME and preserves records when state cannot be checked", async t => {
+  const home = await mkdtemp(join(tmpdir(), "completion-copilot-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { COPILOT_HOME: home };
+  const state = join(home, "session-state");
+  assert.equal(copilotSessionExists(copilot, env), true, "unavailable state root");
+  await mkdir(join(state, copilot), { recursive: true });
+  assert.equal(copilotSessionExists(copilot, env), true);
+  assert.equal(copilotSessionExists(waiting, env), false);
+  assert.equal(copilotSessionExists("../outside", env), true);
+  await t.test("unreadable session state", async t => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("chmod cannot deny access here");
+    await chmod(state, 0o000);
+    try {
+      assert.equal(copilotSessionExists(waiting, env), true);
+    } finally {
+      await chmod(state, 0o700);
+    }
+  });
+});
+
+test("Copilot overview marks missing sessions and derives the repository facet without exposing paths", t => {
   const store = openStore(":memory:");
   t.after(() => store.close());
   fixture(store);
-  const { records } = overviewActions(store).read();
+  const { records } = overviewActions(store, undefined, session => session !== archived).read();
   assert.deepEqual(records.map(({ harness, sessionState }) => [harness, sessionState]), [
     ["copilot", "active"], ["copilot", "idle"], ["copilot", "idle"], ["copilot", "archived"],
   ]);
+  assert.deepEqual(records.filter(view => view.sessionMissing).map(view => view.session), [archived]);
+  assert.ok(!("sessionMissing" in store.view(archived)));
   assert.ok(records.every(record => !("directory" in record || "gitRoot" in record)));
   const menus = facets(records, { repositoryFacet: true, visibleGroups: new Set(["needs-action"]) });
   const options = key => menus.find(menu => menu.key === key)?.groups[0].values;
@@ -62,14 +86,42 @@ test("Copilot overview reads only Copilot records and derives the repository fac
 
 test("the session action sends exactly one UUID deep link to the opener", async () => {
   const opened = [];
-  const { open_session } = overviewActions(null, url => opened.push(url));
+  const { open_session } = overviewActions(null, url => opened.push(url), session => session === copilot);
   for (const input of [undefined, null, [], {}, { session: 123 }, { session: "ses_local" }, { session: `${copilot}\n` },
     { session: `ghapp://sessions/${copilot}` }, { session: `${copilot}?param` }, { session: copilot, url: "https://example.test" }]) {
     await assert.rejects(open_session(input), /only a UUID/);
   }
+  await assert.rejects(open_session({ session: archived }), /missing and cannot be opened/);
   assert.deepEqual(opened, []);
   assert.deepEqual(await open_session({ session: copilot }), { opened: true });
   assert.deepEqual(opened, [`ghapp://sessions/${copilot}`]);
+});
+
+test("removal rechecks existence and releases only the missing Copilot record's source", t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  fixture(store);
+  record(store, other, "Other harness");
+  store.reportSession(other, "opencode", "idle", now);
+  const source = { url: "https://example.test/issues/42", identity: "tracker:42" };
+  store.apply(archived, 2, { op: "source", id: "request", kind: "work-item", ...source,
+    ask: "Check the result", reason: "Fixture" }, "agent", now);
+  let restored = false;
+  const actions = overviewActions(store, undefined, session => session === copilot || (session === archived && restored));
+  assert.equal(actions.read().records.find(view => view.session === archived).sessionMissing, true);
+  assert.deepEqual(store.lookup({ url: source.url }), [{ session: archived, source: "request" }]);
+  restored = true;
+  assert.throws(() => actions.remove_record({ session: archived }), /Only records for missing/);
+  assert.throws(() => actions.remove_record({ session: other }), /No Copilot completion record/);
+  assert.throws(() => actions.remove_record({ session: archived, extra: true }), /only a UUID/);
+  restored = false;
+  assert.deepEqual(actions.remove_record({ session: archived }), { removed: true });
+  assert.deepEqual(store.lookup({ url: source.url }), []);
+  assert.deepEqual(store.lookup({ identity: source.identity }), []);
+  assert.equal(store.read(archived), null);
+  assert.deepEqual(store.history(archived), []);
+  assert.ok(store.read(copilot));
+  assert.ok(store.read(other));
 });
 
 test("directory metadata preserves the schema-2 store contract and completion record", async () => {
@@ -133,7 +185,7 @@ test("directory metadata preserves the schema-2 store contract and completion re
   }
 });
 
-test("Copilot overview serves all four groups and opens a session from a sandboxed canvas", async t => {
+test("Copilot overview opens existing sessions and confirms removal of missing sessions in a sandboxed canvas", async t => {
   const executablePath = process.env.CHROME_BIN ?? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
   if (!executablePath) return t.skip("Chromium is unavailable; set CHROME_BIN to run the browser test");
@@ -145,7 +197,7 @@ test("Copilot overview serves all four groups and opens a session from a sandbox
   const overview = await serveOverview(overviewActions(store, url => {
     if (!openerAvailable) throw new Error("No handler");
     opened.push(url);
-  }));
+  }, session => session !== archived));
   t.after(() => overview.close());
   const url = new URL(overview.url);
   const key = url.hash.slice(1);
@@ -153,6 +205,10 @@ test("Copilot overview serves all four groups and opens a session from a sandbox
   const headers = { "x-completion-key": key, "content-type": "application/json" };
   const post = { method: "POST", body: JSON.stringify({ session: copilot }) };
   assert.equal((await fetch(`${url.origin}/open_session`, { ...post, headers })).status, 403);
+  const removePost = { method: "POST", body: JSON.stringify({ session: archived }) };
+  assert.equal((await fetch(`${url.origin}/remove_record`, { ...removePost, headers })).status, 403);
+  assert.equal((await fetch(`${url.origin}/remove_record`, { ...removePost, headers: { origin: url.origin,
+    "content-type": "application/json" } })).status, 403);
   assert.deepEqual(opened, []);
 
   const browser = await chromium.launch({ executablePath });
@@ -189,6 +245,24 @@ test("Copilot overview serves all four groups and opens a session from a sandbox
   assert.deepEqual(opened, [`ghapp://sessions/${copilot}`]);
   openerAvailable = false;
   await row.click();
-  await frame.getByRole("button", { name: "Copy session ID" }).waitFor();
-  assert.equal(await frame.getByLabel("Session ID").inputValue(), copilot);
+  const existing = frame.locator("article").filter({ hasText: "Check the result" });
+  await existing.getByRole("button", { name: "Copy session ID" }).waitFor();
+  assert.equal(await existing.getByLabel("Session ID").inputValue(), copilot);
+
+  await frame.getByText("Archived with open work · 1", { exact: true }).click();
+  const missing = frame.locator("article").filter({ hasText: "Archived work" });
+  assert.equal(await missing.getByText("Session missing", { exact: true }).isVisible(), true);
+  assert.equal(await missing.getByRole("button", { name: "Archived work" }).count(), 0);
+  assert.equal(await missing.getByLabel("Session ID").inputValue(), archived);
+  assert.equal(await missing.getByRole("button", { name: "Copy session ID" }).isVisible(), true);
+  const remove = missing.getByRole("button", { name: "Remove record" });
+  await remove.click();
+  await missing.getByRole("button", { name: "Cancel" }).click();
+  assert.ok(store.read(archived));
+  await remove.click();
+  const removal = page.waitForResponse(response => new URL(response.url()).pathname === "/remove_record");
+  await missing.getByRole("button", { name: "Confirm removal" }).click();
+  assert.equal((await removal).status(), 200);
+  await missing.waitFor({ state: "detached" });
+  assert.equal(store.read(archived), null);
 });
