@@ -92,8 +92,8 @@ machine.
 
 ### Completion overview in Copilot Desktop
 
-Open the **Completion overview** canvas from a session's canvas picker, or ask Copilot to open
-it. It shows Copilot session records across projects in the local store, grouped by
+Run `/completion-overview`, select **Completion overview** in a session's canvas picker, or ask
+Copilot to open it. It shows Copilot session records across projects in the local store, grouped by
 what needs action, what is waiting on others, what has been resolved, and what was archived with
 open work. Where a directory has been reported, filter by **Repository** (the Git
 root's name, or the working directory's name outside a repository). A Copilot record acquires
@@ -109,8 +109,8 @@ in the overview. This removes the completion record and its history from the sha
 Records are never removed automatically in Copilot. If the local session state cannot be checked,
 the overview leaves the record available and does not offer removal.
 
-If the skill is missing or from another release, `completion_read` returns a setup warning and the
-tools keep working.
+If the `completion-criteria` skill is missing or from another release, `completion_read` returns
+a setup warning and the tools keep working.
 
 No watcher, provider credentials, or Node package installation is required. The panel provides
 user corrections, evidence, waivers, source scope, labels, deadlines, and change history.
