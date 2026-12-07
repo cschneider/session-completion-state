@@ -193,12 +193,46 @@ function sessionIdControls(session) {
   return controls;
 }
 
+function removeRecordControls(session) {
+  const controls = node("div", "", "session-id-controls");
+  const remove = node("button", "Remove record", "chip");
+  const prompt = node("span", "Remove this completion record and release its sources?");
+  const confirm = node("button", "Confirm removal", "chip");
+  const cancel = node("button", "Cancel", "chip");
+  remove.type = confirm.type = cancel.type = "button";
+  function confirmRemoval(show) {
+    remove.hidden = show;
+    prompt.hidden = confirm.hidden = cancel.hidden = !show;
+  }
+  confirmRemoval(false);
+  remove.addEventListener("click", () => {
+    confirmRemoval(true);
+    cancel.focus();
+  });
+  cancel.addEventListener("click", () => {
+    confirmRemoval(false);
+    remove.focus();
+  });
+  confirm.addEventListener("click", async () => {
+    confirm.disabled = cancel.disabled = true;
+    try {
+      await host.removeRecord(session);
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      confirm.disabled = cancel.disabled = false;
+    }
+  });
+  controls.append(remove, prompt, confirm, cancel);
+  return controls;
+}
+
 function renderRow(view) {
   const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
   const entry = node("article", "", "record-row");
   const tag = node("span", sourceName, "source-tag");
   const text = node("div", "", "record-text");
-  const canOpen = host.canOpenSession?.(view) ?? true;
+  const canOpen = !view.sessionMissing && (host.canOpenSession?.(view) ?? true);
   const heading = node("h3", canOpen ? "" : title);
   text.append(heading);
   if (canOpen) {
@@ -246,7 +280,9 @@ function renderRow(view) {
     }
     text.append(sources);
   }
+  if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
   const footer = node("footer");
+  if (view.sessionMissing) footer.append(node("span", "Session missing", "badge"));
   for (const badge of badges) footer.append(node("span", badge, "badge"));
   if (Number.isFinite(Date.parse(updatedAt))) {
     const time = node("time");

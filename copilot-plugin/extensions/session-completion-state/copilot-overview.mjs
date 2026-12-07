@@ -3,7 +3,7 @@ import { isSessionUuid } from "./session-id.mjs";
 
 const key = location.hash.slice(1);
 const status = document.getElementById("status");
-let refreshing = false;
+let refreshInFlight;
 let hasSnapshot = false;
 
 async function action(name, input) {
@@ -20,9 +20,12 @@ async function action(name, input) {
   return data;
 }
 
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
+function refresh() {
+  refreshInFlight ??= loadRecords().finally(() => { refreshInFlight = undefined; });
+  return refreshInFlight;
+}
+
+async function loadRecords() {
   try {
     const { records } = await action("read");
     const count = setRecords(records, true);
@@ -31,8 +34,6 @@ async function refresh() {
   } catch (error) {
     status.textContent = hasSnapshot ? "Showing records from the last successful refresh." : "";
     showError(error.message);
-  } finally {
-    refreshing = false;
   }
 }
 
@@ -44,6 +45,13 @@ mountOverview({
   openSession: session => {
     showError("");
     return action("open_session", { session });
+  },
+  async removeRecord(session) {
+    showError("");
+    await action("remove_record", { session });
+    // A refresh that started before removal may have read the old record.
+    await refreshInFlight;
+    await refresh();
   },
 });
 document.getElementById("refresh").disabled = false;

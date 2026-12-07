@@ -105,6 +105,11 @@ export function serveOverview(actions) {
       if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
       return send(200, await actions.open_session(await body(req)));
     }
+    // Keep removal on the interactive canvas, rather than exposing a model-callable action.
+    if (req.method === "POST" && url.pathname === "/remove_record") {
+      if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
+      return send(200, actions.remove_record(await body(req)));
+    }
     return send(404, { error: "Not found." });
   });
 }
