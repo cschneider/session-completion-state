@@ -225,6 +225,14 @@ test("rechecks reject old evidence and user decisions cannot be overridden by th
   r = apply(r, criterion("manual", { check: "manual" }));
   assert.equal(r.criteria[1].next.kind, "user");
   assert.throws(() => apply(r, verdict("manual")), /user decision/);
+  assert.throws(() => apply(r, verdict("check", { userDecision: "yes" })), /only to a manual/);
+  r = apply(r, verdict("manual", { userDecision: "merge both" }));
+  assert.equal(r.criteria[1].state, "met");
+  assert.equal(r.criteria[1].verdict.userDecision, "merge both");
+  assert.equal(r.criteria[1].protected, true);
+  assert.throws(() => apply(r, verdict("manual")), /protected|user decision/);
+  r = apply(r, verdict("manual", { result: "waived", userDecision: "skip it after all" }));
+  assert.equal(r.criteria[1].state, "waived");
   assert.throws(() => apply(r, { op: "automatic", enabled: true }), /Only the user/);
 });
 

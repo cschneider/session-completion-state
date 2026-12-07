@@ -191,6 +191,7 @@ function criterionRow(c, sources, view, late, expanded) {
   }
   if (c.verdict) {
     detail.append(node("small", `${c.recheck ? "Previous evidence · " : ""}${c.verdict.actor}: ${c.verdict.evidence}`));
+    if (c.verdict.userDecision) detail.append(node("small", `Decided in session: “${c.verdict.userDecision}”`));
     if (c.verdict.url) detail.append(evidenceLink(c.verdict.url, "Open evidence"));
   }
   if (c.documentedBy) detail.append(evidenceLink(c.documentedBy, "Documented goal"));
