@@ -15,6 +15,9 @@ import { serveOverview } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 
 const copilot = "10000000-0000-4000-8000-000000000001";
+const waiting = "10000000-0000-4000-8000-000000000002";
+const resolved = "10000000-0000-4000-8000-000000000003";
+const archived = "10000000-0000-4000-8000-000000000004";
 const now = "2025-01-01T00:00:00Z";
 
 function record(store, id, goal, next) {
@@ -27,31 +30,34 @@ function record(store, id, goal, next) {
 function fixture(store) {
   record(store, copilot, "Check the result");
   store.reportSession(copilot, "copilot", "active", now, { directory: "/projects/sample/src", gitRoot: "/projects/sample" });
-  record(store, "ses_waiting", "Wait for review", { op: "wait", id: "check",
+  record(store, waiting, "Wait for review", { op: "wait", id: "check",
     next: { kind: "external", name: "Reviewer", unblock: "Review arrives" } });
-  store.reportSession("ses_waiting", "opencode", "idle", now);
-  record(store, "ses_resolved", "Earlier work", { op: "outcome", kind: "abandoned" });
-  store.reportSession("ses_resolved", "opencode", "idle", now);
-  record(store, "ses_archived", "Archived work");
-  store.reportSession("ses_archived", "opencode", "archived", now, { directory: "C:\\projects\\playground\\" });
+  store.reportSession(waiting, "copilot", "idle", now);
+  record(store, resolved, "Earlier work", { op: "outcome", kind: "abandoned" });
+  store.reportSession(resolved, "copilot", "idle", now);
+  record(store, archived, "Archived work");
+  store.reportSession(archived, "copilot", "archived", now, { directory: "C:\\projects\\playground\\" });
+  record(store, "ses_other", "OpenCode work");
+  store.reportSession("ses_other", "opencode", "idle", now, { directory: "/projects/other" });
+  record(store, "ses_unknown", "Unclassified work");
 }
 
-test("overview lists every harness and derives session facets from metadata", t => {
+test("Copilot overview reads only Copilot records and derives the repository facet without exposing paths", t => {
   const store = openStore(":memory:");
   t.after(() => store.close());
   fixture(store);
   const { records } = overviewActions(store).read();
   assert.deepEqual(records.map(({ harness, sessionState }) => [harness, sessionState]), [
-    ["copilot", "active"], ["opencode", "archived"], ["opencode", "idle"], ["opencode", "idle"],
+    ["copilot", "active"], ["copilot", "idle"], ["copilot", "idle"], ["copilot", "archived"],
   ]);
   assert.ok(records.every(record => !("directory" in record || "gitRoot" in record)));
-  const sessionFacets = facets(records, { sessionFacets: true, visibleGroups: new Set(["needs-action"]) });
-  const options = key => sessionFacets.find(menu => menu.key === key)?.groups[0].values;
-  assert.deepEqual(options("harness"), [{ value: "opencode", count: 3 }, { value: "copilot", count: 1 }]);
+  const menus = facets(records, { repositoryFacet: true, visibleGroups: new Set(["needs-action"]) });
+  const options = key => menus.find(menu => menu.key === key)?.groups[0].values;
+  assert.equal(options("harness"), undefined);
   assert.deepEqual(options("repository"), [{ value: "playground", count: 1 }, { value: "sample", count: 1 }]);
-  assert.deepEqual(filter(records, { harness: ["copilot"], repository: ["sample"] }).map(view => view.session), [copilot]);
-  assert.ok(!facets(records).some(menu => ["harness", "repository"].includes(menu.key)));
-  assert.ok(!facets(records.filter(view => !view.repository), { sessionFacets: true }).some(menu => menu.key === "repository"));
+  assert.deepEqual(filter(records, { repository: ["sample"] }).map(view => view.session), [copilot]);
+  assert.ok(!facets(records).some(menu => menu.key === "repository"));
+  assert.ok(!facets(records.filter(view => !view.repository), { repositoryFacet: true }).some(menu => menu.key === "repository"));
 });
 
 test("the session action sends exactly one UUID deep link to the opener", async () => {
@@ -169,16 +175,14 @@ test("Copilot overview serves all four groups and opens a session from a sandbox
     assert.equal(await frame.getByText(text, { exact: true }).isVisible(), true);
   }
   await frame.getByText("Resolved · 1", { exact: true }).click();
-  await frame.getByText("Earlier work", { exact: true }).waitFor();
-  assert.equal(await frame.getByRole("button", { name: "Copy session ID" }).first().isVisible(), true);
+  await frame.getByRole("button", { name: "Earlier work" }).waitFor();
+  assert.equal(await frame.getByTitle("Harness", { exact: true }).count(), 0);
 
   await frame.getByTitle("Repository", { exact: true }).click();
   await frame.getByRole("checkbox", { name: "sample (1)" }).check();
-  assert.equal(await frame.getByText("Wait for review", { exact: true }).count(), 0);
+  assert.equal(await frame.getByRole("button", { name: "Wait for review" }).count(), 0);
   await frame.getByRole("button", { name: "Remove Repository: sample filter" }).click();
-  await frame.getByTitle("Harness", { exact: true }).click();
-  await frame.getByRole("checkbox", { name: "copilot (1)" }).check();
-  assert.equal(await frame.getByText("Earlier work", { exact: true }).count(), 0);
+  await frame.getByRole("button", { name: "Wait for review" }).waitFor();
   const actionCalled = page.waitForResponse(response => new URL(response.url()).pathname === "/open_session");
   await row.press("Enter");
   assert.equal((await actionCalled).status(), 200);

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { CompletionError, requireThat } from "./core.mjs";
+import { ownRecords } from "./overview.mjs";
 import { isSessionUuid } from "./session-id.mjs";
 
 const run = promisify(execFile);
@@ -19,7 +20,7 @@ async function openInApp(url) {
 export function overviewActions(store, open = openInApp) {
   return {
     read() {
-      const records = store.list().map(({ directory, gitRoot, ...record }) => {
+      const records = ownRecords(store.list(), "copilot").map(({ directory, gitRoot, ...record }) => {
         // Keep the full local paths on the server, including in the model-facing read action.
         const repository = (gitRoot || directory)?.split(/[/\\]+/).filter(Boolean).at(-1);
         return { ...record, repository };

@@ -27,6 +27,7 @@ function preferences() {
   const selection = Object.create(null);
   const expanded = new Set();
   for (const [key, encoded] of new URLSearchParams(hash)) {
+    if (key === "harness") continue; // Ignore stale preferences for the retired facet.
     if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
     if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
   }
@@ -117,7 +118,7 @@ function renderSelection(selection) {
   const chips = $("chips");
   const focusedIndex = Array.from(chips.children).indexOf(document.activeElement);
   const focusedMenu = document.activeElement?.dataset.menu;
-  const labels = { source: "Source", where: "Where", state: "State", harness: "Harness", repository: "Repository" };
+  const labels = { source: "Source", where: "Where", state: "State", repository: "Repository" };
   chips.replaceChildren(...active.map(({ key, value }) => {
     const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
     const chip = node("button", `${text} ✕`, "chip");
@@ -264,7 +265,7 @@ function renderResults() {
     details.open = expanded.has(key);
     if (!details.open) visibleGroups.delete(key);
   }
-  renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, sessionFacets: host.sessionFacets }));
+  renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, repositoryFacet: host.repositoryFacet }));
   renderSelection(selection);
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);

@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
+import { ownRecords } from "../.github/extensions/completion/overview.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { continueSession, httpHost } from "../opencode/continuation.mjs";
@@ -51,7 +52,8 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
           && sessions.every(id => typeof id === "string" && sessionPattern.test(id)),
         `Expected a sessions array of at most ${overviewLimit} session IDs.`);
         const now = new Date().toISOString();
-        return json(200, { records: [...new Set(sessions)].map(id => store.view(id, now)).filter(Boolean) });
+        const views = [...new Set(sessions)].map(id => store.view(id, now));
+        return json(200, { records: ownRecords(views, "opencode") });
       }
       const route = panelRoute.exec(url.pathname);
       if (!route || (request.method !== "GET" && !(request.method === "POST" && !route[2]))) return json(404, { error: "Unknown Completion request" });

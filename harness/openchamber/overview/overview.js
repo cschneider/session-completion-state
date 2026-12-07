@@ -1702,12 +1702,11 @@
     const { type, where } = sourceInfo(initiatingSource(view), view.labels);
     const values = /* @__PURE__ */ new Map([["source", type], ["state", classify(view)]]);
     if (where) values.set("where", where);
-    if (view.harness) values.set("harness", view.harness);
     if (view.repository) values.set("repository", view.repository);
     for (const label of view.labels ?? []) values.set(groupKey(label), label.value);
     return values;
   }
-  function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {}, sessionFacets = false } = {}) {
+  function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {}, repositoryFacet = false } = {}) {
     const entries = /* @__PURE__ */ new Map();
     for (const [key, values] of Object.entries(selected)) {
       if (values.length) entries.set(key, new Map(values.map((value) => [value, 0])));
@@ -1715,8 +1714,7 @@
     for (const view of views) {
       const visible = visibleGroups.has(classify(view));
       for (const [key, value] of valuesFor(view)) {
-        const sessionFacet = key === "harness" || key === "repository";
-        if (sessionFacet ? !sessionFacets : !visible) continue;
+        if (key === "repository" ? !repositoryFacet : !visible) continue;
         if (!entries.has(key)) entries.set(key, /* @__PURE__ */ new Map());
         const counts = entries.get(key);
         counts.set(value, (counts.get(value) ?? 0) + 1);
@@ -1733,12 +1731,11 @@
       { key: "where", label: "Where", groups: [{ key: "where", values: valuesForKey("where") }] },
       { key: "labels", label: "Labels", groups: labelKeys.map((key) => ({ key, values: valuesForKey(key) })) },
       { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] },
-      ...sessionFacets ? [
-        { key: "harness", label: "Harness", groups: [{ key: "harness", values: valuesForKey("harness") }] },
+      ...repositoryFacet ? [
         { key: "repository", label: "Repository", groups: [{ key: "repository", values: valuesForKey("repository") }] }
       ] : []
     ];
-    return menus.filter(({ key, groups }) => groups.some((group) => selected[group.key]?.length) || groups.reduce((count, group) => count + group.values.length, 0) >= (key === "harness" || key === "repository" ? 1 : 2));
+    return menus.filter(({ key, groups }) => groups.some((group) => selected[group.key]?.length) || groups.reduce((count, group) => count + group.values.length, 0) >= (key === "repository" ? 1 : 2));
   }
   function facetValue(key, value) {
     if (key === "source") return sourceNames.get(value) ?? value;
@@ -1778,6 +1775,7 @@
     const selection = /* @__PURE__ */ Object.create(null);
     const expanded = /* @__PURE__ */ new Set();
     for (const [key, encoded] of new URLSearchParams(hash)) {
+      if (key === "harness") continue;
       if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
       if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
     }
@@ -1862,7 +1860,7 @@
     const chips = $("chips");
     const focusedIndex = Array.from(chips.children).indexOf(document.activeElement);
     const focusedMenu = document.activeElement?.dataset.menu;
-    const labels = { source: "Source", where: "Where", state: "State", harness: "Harness", repository: "Repository" };
+    const labels = { source: "Source", where: "Where", state: "State", repository: "Repository" };
     chips.replaceChildren(...active.map(({ key, value }) => {
       const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
       const chip = node("button", `${text} \u2715`, "chip");
@@ -2004,7 +2002,7 @@
       details.open = expanded.has(key);
       if (!details.open) visibleGroups.delete(key);
     }
-    renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, sessionFacets: host.sessionFacets }));
+    renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, repositoryFacet: host.repositoryFacet }));
     renderSelection(selection);
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);

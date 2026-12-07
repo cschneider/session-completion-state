@@ -38,7 +38,7 @@ async function refresh() {
 
 mountOverview({
   refresh,
-  sessionFacets: true,
+  repositoryFacet: true,
   copyOnOpenFailure: true,
   canOpenSession: ({ harness, session }) => harness === "copilot" && isSessionUuid(session),
   openSession: session => {

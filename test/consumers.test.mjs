@@ -234,6 +234,9 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
     assert.match(start, /before your first investigation step/);
     assert.equal(store.changes().length, 0, "sessions without a record are not reported");
     store.seed("current", "board", { guidance: "skill:board-item" }, now);
+    assert.equal(store.view("current").harness, null);
+    binding.hooks.onSessionStart({ sessionId: "current", source: "resume" });
+    assert.equal(store.view("current").harness, "copilot");
     const context = binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }).additionalContext;
     assert.match(context, /completion-criteria/);
     assert.match(context, /skill:board-item/);
@@ -279,6 +282,7 @@ test("the OpenCode plugin exposes the shared tools", async () => {
     const consumer = openStore(join(dir, "completion.sqlite"));
     try {
       consumer.seed("ses_seeded", "board", { guidance: "skill:board-item" });
+      assert.equal(consumer.view("ses_seeded").harness, null);
     } finally {
       consumer.close();
     }
@@ -301,6 +305,8 @@ test("the OpenCode plugin exposes the shared tools", async () => {
   const store = openStore(join(dir, "completion.sqlite"));
   try {
     assert.equal(store.view("ses_one").harness, "opencode");
+    assert.equal(store.view("ses_seeded").harness, "opencode");
+    assert.equal(store.view("ses_seeded").sessionState, "active");
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });
@@ -384,11 +390,15 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
   }
 });
 
-test("the OpenChamber overview reads only requested local records and requires authentication", async () => {
+test("the OpenChamber overview reads only requested OpenCode records and requires authentication", async () => {
   const store = openStore(":memory:");
-  for (const session of ["ses_one", "ses_two"]) {
+  for (const session of ["ses_one", "ses_two", "ses_copilot", "ses_unknown", "ses_other"]) {
     sessionApi(store).update(session, { op: "status", status: session, expectedRevision: 0, reason: "Test record" }, "agent");
   }
+  store.reportSession("ses_one", "opencode", "active", now);
+  store.reportSession("ses_two", "opencode", "active", now);
+  store.reportSession("ses_copilot", "copilot", "active", now);
+  store.reportSession("ses_other", "other", "active", now);
   let upstreamReads = 0;
   const server = createService({ token: "secret", upstream: "http://127.0.0.1:1", store,
     fetch: async () => { upstreamReads++; throw new Error("Unexpected session verification"); } });
@@ -399,7 +409,9 @@ test("the OpenChamber overview reads only requested local records and requires a
   try {
     assert.equal((await globalThis.fetch(url, { method: "POST", body: "{}" })).status, 401);
     assert.equal((await globalThis.fetch(url, { headers })).status, 404);
-    const response = await post(JSON.stringify({ sessions: ["ses_one", "ses_missing", "ses_one"] }));
+    const response = await post(JSON.stringify({
+      sessions: ["ses_one", "ses_missing", "ses_one", "ses_copilot", "ses_unknown", "ses_other"],
+    }));
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { records: [store.view("ses_one")] });
     assert.deepEqual(await (await post('{"sessions":[]}')).json(), { records: [] });

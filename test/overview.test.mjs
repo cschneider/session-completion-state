@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { card, classify, facets, facetValue, filter, recent } from "../.github/extensions/completion/overview.mjs";
+import { card, classify, facets, facetValue, filter, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
+
+test("each overview selects only records explicitly marked for its harness", () => {
+  const copilot = { harness: "copilot" };
+  const opencode = { harness: "opencode" };
+  const views = [null, copilot, {}, opencode, { harness: "other" }, { harness: null }];
+  assert.deepEqual(ownRecords(views, "copilot"), [copilot]);
+  assert.deepEqual(ownRecords(views, "opencode"), [opencode]);
+  assert.deepEqual(ownRecords(views, undefined), []);
+});
 
 const source = (url, identity) => ({ role: "initiating", url, identity });
 const jira = source("https://jira.example.org/browse/DEMO-12");
