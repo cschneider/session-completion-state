@@ -32,7 +32,7 @@ if (resolve(here) !== resolve(standalone) && existsSync(join(standalone, "versio
   let session;
   const handlers = adapter(store, () => session?.sessionId, message => {
     void session.log(message, { level: "warning" });
-  }, { setupWarning: skillWarning(skill, version) });
+  }, { setupWarning: skillWarning(skill, version), send: prompt => session.send({ prompt }) });
   const panels = new Map();
   const empty = { type: "object", additionalProperties: false };
   session = await joinSession({

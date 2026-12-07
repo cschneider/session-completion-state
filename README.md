@@ -98,7 +98,7 @@ user corrections, evidence, waivers, source scope, labels, deadlines, and change
 
 Automatic continuation is experimental and off until enabled for the session in the panel.
 Copilot uses its stop hook; OpenCode sends a synthetic follow-up to the same session after a
-successful turn. Both stop when there is no progress or only outside work remains, never grant
+successful turn. Enabling it while the session is idle sends the first follow-up right away. Both stop when there is no progress or only outside work remains, never grant
 permissions, and request at most four continuations per chain.
 
 The loopback panel and the store are for use on one trusted machine; they are not a security
