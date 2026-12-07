@@ -40,6 +40,8 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
+  // The other browser smoke test can cold-start Chromium on the same CI runner.
+  page.setDefaultNavigationTimeout(15000);
   const source = new URL("../.github/extensions/completion/", import.meta.url);
   const html = await readFile(new URL("panel.html", source), "utf8");
   const panel = html.replace("</head>", () => `<script>(${panelHost})();</script></head>`);

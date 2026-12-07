@@ -133,6 +133,7 @@ test("Copilot overview serves all four groups and opens a session from a sandbox
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(15000);
   const host = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html");
     res.end(`<iframe sandbox="allow-scripts allow-same-origin" src="${overview.url}" style="width: 850px; height: 700px"></iframe>`);
