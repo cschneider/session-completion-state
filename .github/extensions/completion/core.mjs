@@ -320,7 +320,11 @@ export function transition(previous, input, actor, now) {
     case "verdict": {
       const criterion = one(record.criteria, input.id);
       requireThat(active(criterion), "Criterion is retired.");
-      requireThat(user || (!criterion.protected || op === "wait" || op === "verdict") &&
+      const decision = op === "verdict" && input.userDecision !== undefined
+        ? text(input.userDecision, "user decision") : null;
+      requireThat(!decision || criterion.check === "manual", "A user decision applies only to a manual criterion.");
+      const decided = user || decision !== null;
+      requireThat(decided || (!criterion.protected || op === "wait" || op === "verdict") &&
         criterion.verdict?.actor !== "user", "Criterion is protected by a user decision.");
       if (op === "wait") {
         requireThat(unresolved(criterion), "Only unresolved criteria can wait.");
@@ -357,12 +361,13 @@ export function transition(previous, input, actor, now) {
       } else {
         requireThat(input.criterionRevision === criterion.revision, "Evidence is for an obsolete criterion revision.", "stale");
         oneOf(RESULTS, input.result, "verdict result");
-        requireThat(user || (input.result !== "waived" && criterion.check !== "manual"), "This verdict requires a user decision.");
+        requireThat(decided || (input.result !== "waived" && criterion.check !== "manual"), "This verdict requires a user decision.");
         criterion.verdict = { result: input.result, evidence: text(input.evidence, "evidence"),
-          url: input.url ? link(input.url) : null, actor, criterionRevision: criterion.revision, at: now };
+          url: input.url ? link(input.url) : null, actor, criterionRevision: criterion.revision, at: now,
+          ...(decision ? { userDecision: decision } : {}) };
         criterion.state = input.result;
         criterion.recheck = false;
-        if (user) criterion.protected = true;
+        if (decided) criterion.protected = true;
       }
       break;
     }

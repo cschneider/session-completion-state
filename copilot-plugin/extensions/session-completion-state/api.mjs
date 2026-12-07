@@ -25,7 +25,7 @@ export const TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
       id: string, title: string, summary: string, goal: string, status: string,
@@ -41,6 +41,7 @@ export const TOOL_SPECS = [
         kind: { ...string, enum: ACTORS }, name: string, unblock: string, handoff: string,
       } },
       criterionRevision: { type: "integer", minimum: 1 }, result: { ...string, enum: RESULTS }, evidence: string,
+      userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string, anchor: string, replacements: strings,
     } },
   },

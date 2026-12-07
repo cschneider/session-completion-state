@@ -448,7 +448,7 @@ session that is still running continues at its next turn boundary instead.
 | Check | Evaluated by | Example |
 |---|---|---|
 | `judgment` | The session's model, when relevant evidence arrives | "The reporter confirmed the fix works" |
-| `manual` | The user, in the panel | "Decided not to backport" |
+| `manual` | The user, in the panel or by answering in the session (the agent records the exact words as `userDecision`) | "Decided not to backport" |
 
 An optional deadline (`dueAt`) on a criterion is a signal to act, not a check or a verdict.
 Once it passes, an unresolved criterion reads as overdue and actionable with next actor
@@ -490,6 +490,10 @@ replaced or split, its history retains the links to the replacement criteria. Th
 cannot override an explicit user correction, waiver, deletion, or verdict override, change
 user-set scope, or re-add a source the user removed. This protects user decisions without
 requiring the user to approve ordinary maintenance.
+
+A user decision made in the session counts like one made in the panel: the model records a
+`manual` verdict, including a waiver or a change to an earlier decision, with the user's exact
+words as `userDecision`, and the criterion is then protected as a user decision.
 
 ## Runtime and storage
 

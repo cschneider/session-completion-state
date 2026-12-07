@@ -36,6 +36,8 @@ skill that does not mention the record does not make it optional.
    A decision or approval only the user can give (merging, publishing, choosing between options)
    is its own `check: "manual"` criterion, not part of another one. Before you end a turn that
    waits on the user, set that criterion's `next` to `user` with the exact answer that unblocks it.
+   The user decides it either in the panel or by answering in the session; for a session answer,
+   record the verdict with `userDecision` set to the user's exact words.
 6. **A work item's own end state is a criterion.** When the goal source is a work item (an issue,
    ticket or pull request), add a criterion with `endState: true` for the state that ends it, such
    as resolved, merged or closed, referencing that work item. When someone else brings it there,

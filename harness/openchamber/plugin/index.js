@@ -359,7 +359,10 @@ function transition(previous, input, actor, now) {
     case "verdict": {
       const criterion = one(record.criteria, input.id);
       requireThat(active(criterion), "Criterion is retired.");
-      requireThat(user || (!criterion.protected || op === "wait" || op === "verdict") && criterion.verdict?.actor !== "user", "Criterion is protected by a user decision.");
+      const decision = op === "verdict" && input.userDecision !== void 0 ? text(input.userDecision, "user decision") : null;
+      requireThat(!decision || criterion.check === "manual", "A user decision applies only to a manual criterion.");
+      const decided = user || decision !== null;
+      requireThat(decided || (!criterion.protected || op === "wait" || op === "verdict") && criterion.verdict?.actor !== "user", "Criterion is protected by a user decision.");
       if (op === "wait") {
         requireThat(unresolved(criterion), "Only unresolved criteria can wait.");
         criterion.next = next(input.next, criterion.next, now);
@@ -395,18 +398,19 @@ function transition(previous, input, actor, now) {
       } else {
         requireThat(input.criterionRevision === criterion.revision, "Evidence is for an obsolete criterion revision.", "stale");
         oneOf(RESULTS, input.result, "verdict result");
-        requireThat(user || input.result !== "waived" && criterion.check !== "manual", "This verdict requires a user decision.");
+        requireThat(decided || input.result !== "waived" && criterion.check !== "manual", "This verdict requires a user decision.");
         criterion.verdict = {
           result: input.result,
           evidence: text(input.evidence, "evidence"),
           url: input.url ? link(input.url) : null,
           actor,
           criterionRevision: criterion.revision,
-          at: now
+          at: now,
+          ...decision ? { userDecision: decision } : {}
         };
         criterion.state = input.result;
         criterion.recheck = false;
-        if (user) criterion.protected = true;
+        if (decided) criterion.protected = true;
       }
       break;
     }
@@ -492,7 +496,7 @@ var TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 },
       op: { ...string, enum: AGENT_OPERATIONS },
@@ -531,6 +535,7 @@ var TOOL_SPECS = [
       criterionRevision: { type: "integer", minimum: 1 },
       result: { ...string, enum: RESULTS },
       evidence: string,
+      userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string,
       anchor: string,
       replacements: strings
