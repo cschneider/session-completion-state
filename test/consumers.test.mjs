@@ -341,10 +341,16 @@ test("OpenCode archive and unarchive preserve the record; deletion removes it", 
 test("the OpenChamber service verifies the OpenCode session before serving the panel", async () => {
   const store = openStore(":memory:");
   const sessions = new Set(["ses_known"]);
-  const fetch = async url => {
-    const id = new URL(url).pathname.split("/").pop();
+  const synthetic = [];
+  const fetch = async (url, init) => {
+    const [, , , id, action] = new URL(url).pathname.split("/");
+    if (action === "context") return Response.json({ data: [{ type: "user" }, { id: "msg_idle", type: "idle", outcome: "succeeded" }] });
+    if (action === "synthetic") {
+      synthetic.push(JSON.parse(init.body));
+      return Response.json({ data: {} });
+    }
     if (id === "ses_broken") return new Response("{}", { status: 500 });
-    return sessions.has(id) ? Response.json({ data: { id } }) : new Response("{}", { status: 404 });
+    return sessions.has(id) ? Response.json({ data: { id, time: {}, outcome: "succeeded" } }) : new Response("{}", { status: 404 });
   };
   const server = createService({ token: "secret", upstream: "http://127.0.0.1:1", store, fetch });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -364,6 +370,9 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     assert.equal(saved.record.status, "From the panel");
     const enabled = await (await post({ op: "automatic", enabled: true, expectedRevision: 1, reason: "Opt in" })).json();
     assert.equal(enabled.record.automatic, true);
+    for (let i = 0; i < 50 && !synthetic.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(synthetic.length, 1, "enabling continuation on an idle session starts it");
+    assert.equal(synthetic[0].resume, true);
     assert.equal((await post({ op: "status", status: "Stale", expectedRevision: 0, reason: "x" })).status, 409);
     assert.equal((await call("/completion/ses_known", { method: "POST", body: "{" })).status, 400);
     const history = await (await call("/completion/ses_known/history")).json();
@@ -445,6 +454,11 @@ test("OpenCode continuation follows successful idle turns with a bounded, dedupl
   session.time.archived = 10;
   await go();
   assert.equal(sent.length, 3);
+  session.time.archived = undefined;
+  messages = [{ type: "synthetic", metadata: { completionContinuation: ["1", "2", "3", "4"] } }, idle];
+  await continueSession({ store: { read: () => record } }, host, session.id, new AbortController().signal, { start: true });
+  assert.equal(sent.length, 4, "enabling continuation starts a fresh chain");
+  assert.notEqual(sent[3].id, sent[0].id);
 });
 
 test("the consumer CLI seeds, looks up and lists records and exposes deletion changes", async () => {

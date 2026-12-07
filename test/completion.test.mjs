@@ -335,6 +335,31 @@ test("sqlite commits history atomically, rejects stale writers, and reopens per 
   }
 });
 
+test("enabling continuation in the panel starts an idle Copilot session", async () => {
+  const store = openStore(":memory:");
+  const sent = [];
+  const binding = adapter(store, () => "current", () => {}, { send: prompt => sent.push(prompt) });
+  const toggle = (enabled, expectedRevision) => binding.update("current",
+    { op: "automatic", enabled, expectedRevision, reason: "User toggle" }, "user");
+  try {
+    toggle(true, 0);
+    await Promise.resolve();
+    assert.equal(sent.length, 0, "a running session continues through its stop hook");
+    toggle(false, 1);
+    binding.report("current", "idle");
+    toggle(true, 2);
+    await Promise.resolve();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /Read the completion record/);
+    toggle(false, 3);
+    toggle(true, 4);
+    await Promise.resolve();
+    assert.equal(sent.length, 1, "the started session is no longer idle");
+  } finally {
+    store.close();
+  }
+});
+
 test("adapter and loopback panel enforce session identity and user-only actions", async () => {
   const store = openStore(":memory:");
   const binding = adapter(store, () => "current", () => {});

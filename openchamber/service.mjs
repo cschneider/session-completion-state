@@ -5,6 +5,7 @@ import { CompletionError, requireThat } from "../.github/extensions/completion/c
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
+import { continueSession, httpHost } from "../opencode/continuation.mjs";
 
 export const CAPABILITIES = { continuation: true, live: false };
 const sessionId = "ses[\\w-]{1,160}";
@@ -15,6 +16,12 @@ const overviewLimit = 500;
 export function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
+  const opencode = httpHost(upstream, token, fetch);
+  // Enabling continuation on an idle session starts the first follow-up instead of waiting for a turn.
+  function start(session) {
+    void continueSession({ store }, opencode, session, AbortSignal.timeout(10_000), { start: true }).catch(error =>
+      process.emitWarning("Completion could not start an OpenCode continuation: " + error.name));
+  }
   async function body(request, limit = 65536) {
     const chunks = [];
     let size = 0;
@@ -56,7 +63,11 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
       if (target.status === 404) return json(404, { error: "This session is not available on the connected OpenCode server." });
       if (!target.ok || (await target.json()).data?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
       if (history) return json(200, api.history(session));
-      if (command) return json(200, { ...api.update(session, command, "user"), capabilities: CAPABILITIES });
+      if (command) {
+        const result = api.update(session, command, "user");
+        if (command.op === "automatic" && command.enabled === true) start(session);
+        return json(200, { ...result, capabilities: CAPABILITIES });
+      }
       return json(200, { ...api.read(session), capabilities: CAPABILITIES });
     } catch (error) {
       if (error instanceof CompletionError) return json(error.code === "stale" ? 409 : 400, { error: error.message });

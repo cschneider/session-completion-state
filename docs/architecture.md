@@ -113,7 +113,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session |
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
@@ -438,6 +438,10 @@ permissions, bypasses no approvals, and neither polls nor schedules wake-ups.
 can request another turn within its continuation limits. In OpenCode, the adapter checks the
 record on `session.execution.succeeded` and, if work can continue, queues a synthetic
 follow-up to the same session. Delivery uses the idle message identity to prevent duplicates.
+When the user enables continuation in the panel while the session is idle, the adapter applies
+the same gate to a fresh chain at once and sends its follow-up as a new message: Copilot through
+the session's send API, OpenChamber through the OpenCode server's synthetic-message API. A
+session that is still running continues at its next turn boundary instead.
 
 ## Checks
 

@@ -449,7 +449,6 @@ function transition(previous, input, actor, now) {
 }
 
 // opencode/plugin.mjs
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // .github/extensions/completion/api.mjs
@@ -812,6 +811,9 @@ function openStore(path) {
   };
 }
 
+// opencode/continuation.mjs
+import { createHash } from "node:crypto";
+
 // .github/extensions/completion/stop.mjs
 function stopPolicy(record, run2, limit = 4, now) {
   if (!record?.automatic || record.outcome) return { kind: "allow" };
@@ -826,6 +828,33 @@ function stopPolicy(record, run2, limit = 4, now) {
   return { kind: "block", fingerprint, reason: ready ? "Criteria are settled. Read the completion record and record the outcome before stopping." : "Read the completion record. Advance any criterion that can proceed within existing permissions, then record evidence or the exact external blocker. Do not retry a blocked action without new input." };
 }
 
+// opencode/continuation.mjs
+async function continueSession(state, host, sessionID, signal, { start = false } = {}) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
+  const messages = await host.session.context({ sessionID }, options);
+  const idle = messages.at(-1);
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
+  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
+  if (!input) return;
+  const seen = !start && input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
+  const run2 = { count: seen?.length ?? 0, seen: seen ?? [] };
+  const session = await host.session.get({ sessionID }, options);
+  if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
+  const result = stopPolicy(state.store.read(sessionID), run2);
+  if (result.kind !== "block") return;
+  const key = `completion:${start ? "start:" : ""}${sessionID}:${idle.id}`;
+  const id2 = `msg_${createHash("sha256").update(key).digest("hex")}`;
+  await host.session.synthetic({
+    sessionID,
+    id: id2,
+    text: result.reason,
+    description: "Completion continuation",
+    metadata: { completionContinuation: [...run2.seen, result.fingerprint] },
+    delivery: "queue",
+    resume: true
+  }, options);
+}
+
 // opencode/plugin.mjs
 var GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - ${START_LINE}
@@ -833,7 +862,7 @@ var GUIDE = `Session Completion State is available. Use completion_read and comp
 - Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
 - ${SKILL_LINE}
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.
-- When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn. State what remains when you stop.`;
+- When the user enables automatic continuation, the session may receive a bounded follow-up after a successful turn or as soon as they enable it. State what remains when you stop.`;
 var SESSION = /^ses[\w-]{1,160}$/;
 var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active" };
 var DELETED = "session.deleted";
@@ -881,30 +910,6 @@ async function lifecycle(state, host, signal) {
     }
   } catch {
   }
-}
-async function continueSession(state, host, sessionID, signal) {
-  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
-  const messages = await host.session.context({ sessionID }, options);
-  const idle = messages.at(-1);
-  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
-  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
-  if (!input) return;
-  const seen = input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
-  const run2 = { count: seen?.length ?? 0, seen: seen ?? [] };
-  const session = await host.session.get({ sessionID }, options);
-  if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
-  const result = stopPolicy(state.store.read(sessionID), run2);
-  if (result.kind !== "block") return;
-  const id2 = `msg_${createHash("sha256").update(`completion:${sessionID}:${idle.id}`).digest("hex")}`;
-  await host.session.synthetic({
-    sessionID,
-    id: id2,
-    text: result.reason,
-    description: "Completion continuation",
-    metadata: { completionContinuation: [...run2.seen, result.fingerprint] },
-    delivery: "queue",
-    resume: true
-  }, options);
 }
 var plugin_default = {
   id: "session-completion-state",

@@ -797,6 +797,69 @@ function openStore(path) {
   };
 }
 
+// opencode/continuation.mjs
+import { createHash } from "node:crypto";
+
+// .github/extensions/completion/stop.mjs
+function stopPolicy(record, run, limit = 4, now) {
+  if (!record?.automatic || record.outcome) return { kind: "allow" };
+  const current = record.criteria.filter(active);
+  const ready = eligible(current);
+  if (current.length && !ready && !current.some((c) => unresolved(c) && nextKind(c, now) === "agent")) {
+    return { kind: "allow" };
+  }
+  if (run.count >= limit) return { kind: "limit" };
+  const fingerprint = JSON.stringify(current.map((c) => [c.id, c.state, c.recheck]).sort());
+  if (run.seen.includes(fingerprint)) return { kind: "stalled" };
+  return { kind: "block", fingerprint, reason: ready ? "Criteria are settled. Read the completion record and record the outcome before stopping." : "Read the completion record. Advance any criterion that can proceed within existing permissions, then record evidence or the exact external blocker. Do not retry a blocked action without new input." };
+}
+
+// opencode/continuation.mjs
+async function continueSession(state, host, sessionID, signal, { start = false } = {}) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
+  const messages = await host.session.context({ sessionID }, options);
+  const idle = messages.at(-1);
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
+  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
+  if (!input) return;
+  const seen = !start && input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
+  const run = { count: seen?.length ?? 0, seen: seen ?? [] };
+  const session = await host.session.get({ sessionID }, options);
+  if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
+  const result = stopPolicy(state.store.read(sessionID), run);
+  if (result.kind !== "block") return;
+  const key = `completion:${start ? "start:" : ""}${sessionID}:${idle.id}`;
+  const id2 = `msg_${createHash("sha256").update(key).digest("hex")}`;
+  await host.session.synthetic({
+    sessionID,
+    id: id2,
+    text: result.reason,
+    description: "Completion continuation",
+    metadata: { completionContinuation: [...run.seen, result.fingerprint] },
+    delivery: "queue",
+    resume: true
+  }, options);
+}
+function httpHost(upstream, token, fetch = globalThis.fetch) {
+  async function call(path, { signal }, body) {
+    const response = await fetch(new URL(path, upstream), {
+      method: body ? "POST" : "GET",
+      redirect: "error",
+      signal,
+      headers: { authorization: `Bearer ${token}`, ...body ? { "content-type": "application/json" } : {} },
+      ...body ? { body: JSON.stringify(body) } : {}
+    });
+    if (!response.ok) throw new Error(`OpenCode returned ${response.status}`);
+    return (await response.json()).data;
+  }
+  const route = (sessionID) => `/api/session/${encodeURIComponent(sessionID)}`;
+  return { session: {
+    context: ({ sessionID }, options) => call(`${route(sessionID)}/context`, options),
+    get: ({ sessionID }, options) => call(route(sessionID), options),
+    synthetic: ({ sessionID, ...message }, options) => call(`${route(sessionID)}/synthetic`, options, message)
+  } };
+}
+
 // openchamber/service.mjs
 var CAPABILITIES = { continuation: true, live: false };
 var sessionId = "ses[\\w-]{1,160}";
@@ -806,6 +869,10 @@ var overviewLimit = 500;
 function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
+  const opencode = httpHost(upstream, token, fetch);
+  function start(session) {
+    void continueSession({ store }, opencode, session, AbortSignal.timeout(1e4), { start: true }).catch((error) => process.emitWarning("Completion could not start an OpenCode continuation: " + error.name));
+  }
   async function body(request, limit = 65536) {
     const chunks = [];
     let size = 0;
@@ -848,7 +915,11 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
       if (target.status === 404) return json(404, { error: "This session is not available on the connected OpenCode server." });
       if (!target.ok || (await target.json()).data?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
       if (history) return json(200, api.history(session));
-      if (command) return json(200, { ...api.update(session, command, "user"), capabilities: CAPABILITIES });
+      if (command) {
+        const result = api.update(session, command, "user");
+        if (command.op === "automatic" && command.enabled === true) start(session);
+        return json(200, { ...result, capabilities: CAPABILITIES });
+      }
       return json(200, { ...api.read(session), capabilities: CAPABILITIES });
     } catch (error) {
       if (error instanceof CompletionError) return json(error.code === "stale" ? 409 : 400, { error: error.message });

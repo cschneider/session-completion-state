@@ -2,8 +2,9 @@ import { requireThat } from "./core.mjs";
 import { guidanceText, sessionApi, SKILL_LINE, START_LINE, TOOL_SPECS } from "./api.mjs";
 import { stopPolicy } from "./stop.mjs";
 
-export function adapter(store, sessionId, notify, { setupWarning = null } = {}) {
+export function adapter(store, sessionId, notify, { setupWarning = null, send = null } = {}) {
   const api = sessionApi(store, { setupWarning });
+  let idle = false;
   function verify(id) {
     requireThat(id && id === sessionId(), "The request does not belong to this session.", "session");
     return id;
@@ -11,11 +12,24 @@ export function adapter(store, sessionId, notify, { setupWarning = null } = {}) 
   const snapshot = id => api.read(verify(id));
   function update(id, input, actor) {
     const result = api.update(verify(id), input, actor);
+    if (actor !== "user") idle = false;
     report(id, "active");
+    if (actor === "user" && input.op === "automatic" && input.enabled === true) start(id);
     return result;
+  }
+  // Enabling continuation on an idle session sends the first follow-up instead of waiting for a turn.
+  function start(id) {
+    if (!idle || !send) return;
+    const result = stopPolicy(store.read(id), { count: 0, seen: [] });
+    if (result.kind !== "block") return;
+    idle = false;
+    Promise.resolve().then(() => send(result.reason)).catch(() => {
+      notify("Completion could not start automatic continuation.");
+    });
   }
   // Only sessions that keep a record are reported, so consumers' change feeds stay about records.
   function report(id, state) {
+    if (state === "idle") idle = true;
     try {
       if (store.read(verify(id))) store.reportSession(id, "copilot", state);
     } catch (error) {
@@ -24,6 +38,7 @@ export function adapter(store, sessionId, notify, { setupWarning = null } = {}) 
   }
   function context(id, always) {
     if (!id || id !== sessionId()) return undefined;
+    idle = false;
     report(id, "active");
     const record = store.read(id);
     if (!record) return { additionalContext: [START_LINE, SKILL_LINE].join("\n") };
@@ -40,7 +55,10 @@ export function adapter(store, sessionId, notify, { setupWarning = null } = {}) 
       if (session === verify(id)) listener(revision);
     }),
     tools: [
-      tool(readSpec, id => snapshot(id)),
+      tool(readSpec, id => {
+        idle = false;
+        return snapshot(id);
+      }),
       tool(updateSpec, (id, input) => update(id, input, "agent")),
     ],
     hooks: {
