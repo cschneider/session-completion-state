@@ -4,6 +4,10 @@ import { initial, normalizeUrl, requireThat, summarize, transition, view } from 
 const SCHEMA = 2;
 const SESSION_STATES = ["active", "idle", "archived"];
 
+function validateHarness(harness) {
+  requireThat(typeof harness === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(harness), "Invalid harness.");
+}
+
 export function openStore(path) {
   const db = new DatabaseSync(path);
   const listeners = new Set();
@@ -85,11 +89,11 @@ export function openStore(path) {
       }
     }
   }
-  function commit(session, input, actor, now, check) {
+  function commit(session, input, actor, now, beforeTransition) {
     requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
     const { record, changed } = transaction(() => {
       const previous = read(session) ?? initial();
-      check(previous);
+      beforeTransition(previous);
       const record = transition(previous, input, actor, now);
       if (record.revision === previous.revision) return { record, changed: false };
       const body = JSON.stringify(record);
@@ -124,18 +128,26 @@ export function openStore(path) {
           l.namespace === w.namespace && l.id === w.id && (w.value === "*" || l.value === w.value))))
         .map(({ session, record }) => viewOf(session, record, now));
     },
-    /** Finds records whose active goal sources match an identity, falling back to the normalized URL. */
-    lookup({ identity, url } = {}) {
+    /** Finds active goal sources by identity or normalized URL, optionally within one harness. */
+    lookup({ identity, url, harness } = {}) {
       requireThat(identity || url, "Look up by identity or URL.");
-      const byIdentity = identity ? db.prepare("SELECT session, source FROM goal_sources WHERE identity=? ORDER BY session").all(identity) : [];
-      if (byIdentity.length || !url) return byIdentity.map(row => ({ ...row }));
+      if (harness !== undefined) validateHarness(harness);
+      const find = (column, value) => {
+        const rows = harness === undefined
+          ? db.prepare(`SELECT session, source FROM goal_sources WHERE ${column}=? ORDER BY session`).all(value)
+          : db.prepare(`SELECT g.session, g.source FROM goal_sources g JOIN sessions s ON s.session=g.session
+              WHERE g.${column}=? AND s.harness=? ORDER BY g.session`).all(value, harness);
+        return rows.map(row => ({ ...row }));
+      };
+      const byIdentity = identity ? find("identity", identity) : [];
+      if (byIdentity.length || !url) return byIdentity;
       let normalized;
       try {
         normalized = normalizeUrl(url);
       } catch {
         requireThat(false, "Invalid URL.");
       }
-      return db.prepare("SELECT session, source FROM goal_sources WHERE url=? ORDER BY session").all(normalized).map(row => ({ ...row }));
+      return find("url", normalized);
     },
     /** A read-only snapshot of one record and its history, for handing work to another person. */
     export(session) {
@@ -171,7 +183,7 @@ export function openStore(path) {
     /** Records what the harness reports about a session; it is not part of the completion record. */
     reportSession(session, harness, state, now = new Date().toISOString(), context) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
-      requireThat(typeof harness === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(harness), "Invalid harness.");
+      validateHarness(harness);
       requireThat(SESSION_STATES.includes(state), "Invalid session state.");
       requireThat(!context || (typeof context.directory === "string" && context.directory.length > 0 &&
         (context.gitRoot == null || (typeof context.gitRoot === "string" && context.gitRoot.length > 0))), "Invalid directory context.");
@@ -210,7 +222,16 @@ export function openStore(path) {
     },
     /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
     seed(session, consumer, input, now = new Date().toISOString()) {
-      return commit(session, { reason: `Seeded by ${consumer}`, ...input, op: "seed" }, `consumer:${consumer}`, now, () => {});
+      const { harness, ...recordInput } = input ?? {};
+      if (harness !== undefined) validateHarness(harness);
+      return commit(session, { reason: `Seeded by ${consumer}`, ...recordInput, op: "seed" }, `consumer:${consumer}`, now, () => {
+        if (harness === undefined) return;
+        const current = db.prepare("SELECT harness FROM sessions WHERE session=?").get(session);
+        requireThat(!current || current.harness === harness, "Seed harness conflicts with the existing session harness.");
+        if (current) return;
+        db.prepare("INSERT INTO sessions VALUES (?, ?, 'idle', ?)").run(session, harness, now);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+      });
     },
     summary: (session, now) => {
       const record = read(session);
