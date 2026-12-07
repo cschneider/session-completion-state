@@ -116,18 +116,22 @@ function valuesFor(view) {
   const { type, where } = sourceInfo(initiatingSource(view), view.labels);
   const values = new Map([["source", type], ["state", classify(view)]]);
   if (where) values.set("where", where);
+  if (view.harness) values.set("harness", view.harness);
+  if (view.repository) values.set("repository", view.repository);
   for (const label of view.labels ?? []) values.set(groupKey(label), label.value);
   return values;
 }
 
-export function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {} } = {}) {
+export function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {}, sessionFacets = false } = {}) {
   const entries = new Map();
   for (const [key, values] of Object.entries(selected)) {
     if (values.length) entries.set(key, new Map(values.map(value => [value, 0])));
   }
   for (const view of views) {
-    if (!visibleGroups.has(classify(view))) continue;
+    const visible = visibleGroups.has(classify(view));
     for (const [key, value] of valuesFor(view)) {
+      const sessionFacet = key === "harness" || key === "repository";
+      if (sessionFacet ? !sessionFacets : !visible) continue;
       if (!entries.has(key)) entries.set(key, new Map());
       const counts = entries.get(key);
       counts.set(value, (counts.get(value) ?? 0) + 1);
@@ -144,9 +148,13 @@ export function facets(views, { visibleGroups = new Set(Object.keys(columns)), s
     { key: "where", label: "Where", groups: [{ key: "where", values: valuesForKey("where") }] },
     { key: "labels", label: "Labels", groups: labelKeys.map(key => ({ key, values: valuesForKey(key) })) },
     { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] },
+    ...(sessionFacets ? [
+      { key: "harness", label: "Harness", groups: [{ key: "harness", values: valuesForKey("harness") }] },
+      { key: "repository", label: "Repository", groups: [{ key: "repository", values: valuesForKey("repository") }] },
+    ] : []),
   ];
-  return menus.filter(({ groups }) => groups.some(group => selected[group.key]?.length) ||
-    groups.reduce((count, group) => count + group.values.length, 0) >= 2);
+  return menus.filter(({ key, groups }) => groups.some(group => selected[group.key]?.length) ||
+    groups.reduce((count, group) => count + group.values.length, 0) >= (key === "harness" || key === "repository" ? 1 : 2));
 }
 
 export function facetValue(key, value) {

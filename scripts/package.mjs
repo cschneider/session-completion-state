@@ -23,12 +23,16 @@ async function addSkill(root) {
 }
 
 const extensionFiles = ["extension.mjs", "adapter.mjs", "api.mjs", "cli.mjs", "core.mjs", "paths.mjs", "server.mjs", "stop.mjs",
-  "store.mjs", "panel.html", "panel.css", "panel.js"];
+  "store.mjs", "panel.html", "panel.css", "panel.js", "overview.html", "overview.css", "overview.mjs", "overview-page.mjs",
+  "overview-actions.mjs", "session-id.mjs", "copilot-overview.mjs"];
 const node = { bundle: true, platform: "node", format: "esm", target: "node22", legalComments: "eof",
   define: { __COMPLETION_VERSION__: JSON.stringify(version) } };
 const page = (await readFile(`${source}/panel.html`, "utf8")).replace('<script src="panel.js" defer></script>',
   '<script src="bridge.js"></script>\n  <script src="panel.js" defer></script>');
 if (!page.includes("bridge.js")) throw new Error("panel.html no longer loads panel.js the expected way");
+const overviewPage = (await readFile(`${source}/overview.html`, "utf8")).replace(
+  '<script type="module" src="copilot-overview.mjs"></script>', '<script src="overview.js"></script>');
+if (!overviewPage.includes('src="overview.js"')) throw new Error("overview.html no longer loads the expected entry point");
 await Promise.all([
   ...extensionFiles.map(file => cp(`${source}/${file}`, `${copilot}/extensions/session-completion-state/${file}`)),
   writeFile(`${copilot}/extensions/session-completion-state/version.json`, stamp),
@@ -45,8 +49,8 @@ await Promise.all([
   cp(`${source}/panel.js`, `${chamber}/panel/panel.js`),
   build({ bundle: true, platform: "browser", format: "iife", legalComments: "eof", entryPoints: ["openchamber/overview/overview.mjs"],
     outfile: `${chamber}/overview/overview.js` }),
-  cp("openchamber/overview/index.html", `${chamber}/overview/index.html`),
-  cp("openchamber/overview/overview.css", `${chamber}/overview/overview.css`),
+  writeFile(`${chamber}/overview/index.html`, overviewPage),
+  cp(`${source}/overview.css`, `${chamber}/overview/overview.css`),
   addSkill(chamber),
   cp("LICENSE", `${chamber}/LICENSE`),
   cp("node_modules/@openchamber/sdk/LICENSE", `${chamber}/LICENSE-openchamber-sdk`),

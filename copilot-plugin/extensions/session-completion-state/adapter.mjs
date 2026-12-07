@@ -5,6 +5,8 @@ import { stopPolicy } from "./stop.mjs";
 export function adapter(store, sessionId, notify, { setupWarning = null, send = null } = {}) {
   const api = sessionApi(store, { setupWarning });
   let idle = false;
+  let directoryContext;
+  let reportedState = "active";
   function verify(id) {
     requireThat(id && id === sessionId(), "The request does not belong to this session.", "session");
     return id;
@@ -30,11 +32,20 @@ export function adapter(store, sessionId, notify, { setupWarning = null, send = 
   // Only sessions that keep a record are reported, so consumers' change feeds stay about records.
   function report(id, state) {
     if (state === "idle") idle = true;
+    reportedState = state;
+    persistReport(id);
+  }
+  function persistReport(id) {
     try {
-      if (store.read(verify(id))) store.reportSession(id, "copilot", state);
+      if (store.read(verify(id))) store.reportSession(id, "copilot", reportedState, undefined, directoryContext);
     } catch (error) {
       process.emitWarning(error instanceof Error ? error : String(error));
     }
+  }
+  function reportDirectory(id, cwd, gitRoot) {
+    if (id !== sessionId() || typeof cwd !== "string" || !cwd) return;
+    directoryContext = { directory: cwd, gitRoot: gitRoot || null };
+    persistReport(id);
   }
   function context(id, always) {
     if (!id || id !== sessionId()) return undefined;
@@ -48,7 +59,7 @@ export function adapter(store, sessionId, notify, { setupWarning = null, send = 
   const [readSpec, updateSpec] = TOOL_SPECS;
   const tool = (spec, handler) => ({ ...spec, handler: (args, invocation) => handler(invocation.sessionId, args) });
   return {
-    snapshot, update, report,
+    snapshot, update, report, reportDirectory,
     capabilities: { continuation: true, live: true },
     history: id => api.history(verify(id)),
     subscribe: (id, listener) => store.subscribe((session, revision) => {

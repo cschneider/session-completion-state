@@ -3,10 +3,16 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { CompletionError } from "./core.mjs";
 
-const assets = new Map([
+const panelAssets = new Map([
   ["/", ["panel.html", "text/html; charset=utf-8"]],
   ["/panel.css", ["panel.css", "text/css; charset=utf-8"]],
   ["/panel.js", ["panel.js", "text/javascript; charset=utf-8"]],
+]);
+const overviewAssets = new Map([
+  ["/", ["overview.html", "text/html; charset=utf-8"]],
+  ["/overview.css", ["overview.css", "text/css; charset=utf-8"]],
+  ...["copilot-overview.mjs", "overview-page.mjs", "overview.mjs", "session-id.mjs"].map(file =>
+    [`/${file}`, [file, "text/javascript; charset=utf-8"]]),
 ]);
 
 async function body(req) {
@@ -23,9 +29,9 @@ async function body(req) {
   }
 }
 
-export async function servePanel(adapter, sessionId) {
+async function serveCanvas(assets, handle, streamClients) {
   const token = randomBytes(32).toString("hex");
-  const streamClients = new Set();
+  let origin;
   const server = createServer(async (req, res) => {
     const send = (status, data, type = "application/json; charset=utf-8") => {
       res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store",
@@ -34,33 +40,17 @@ export async function servePanel(adapter, sessionId) {
       res.end(type.startsWith("application/json") ? JSON.stringify(data) : data);
     };
     try {
-      if (req.headers.host !== new URL(origin).host) return send(403, { error: "Unexpected host." });
       const url = new URL(req.url, origin);
+      if (req.headers.host !== url.host || url.origin !== origin) return send(403, { error: "Unexpected host." });
       if (req.method === "GET" && assets.has(url.pathname)) {
         const [file, type] = assets.get(url.pathname);
         return send(200, await readFile(new URL(file, import.meta.url)), type);
       }
       if (req.headers["x-completion-key"] !== token &&
-          !(req.method === "GET" && url.pathname === "/events" && url.searchParams.get("key") === token)) {
-        return send(403, { error: "Missing panel key." });
+          !(streamClients && req.method === "GET" && url.pathname === "/events" && url.searchParams.get("key") === token)) {
+        return send(403, { error: "Missing canvas key." });
       }
-      if (req.method === "GET" && url.pathname === "/state") return send(200, { ...adapter.snapshot(sessionId), capabilities: adapter.capabilities });
-      if (req.method === "GET" && url.pathname === "/history") return send(200, adapter.history(sessionId));
-      if (req.method === "GET" && url.pathname === "/events") {
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-        res.write(": connected\n\n");
-        streamClients.add(res);
-        const unsubscribe = adapter.subscribe(sessionId, revision => res.write(`data: ${revision}\n\n`));
-        res.on("close", () => { unsubscribe(); streamClients.delete(res); });
-        return;
-      }
-      if (req.method === "POST" && url.pathname === "/state") {
-        if (req.headers.origin !== origin || req.headers["content-type"] !== "application/json") {
-          return send(403, { error: "Expected a same-origin JSON request." });
-        }
-        return send(200, adapter.update(sessionId, await body(req), "user"));
-      }
-      return send(404, { error: "Not found." });
+      return await handle(req, res, url, send);
     } catch (error) {
       if (error instanceof CompletionError) return send(error.code === "stale" ? 409 : 400, { error: error.message });
       process.emitWarning(error instanceof Error ? error : String(error));
@@ -69,14 +59,52 @@ export async function servePanel(adapter, sessionId) {
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(0, "127.0.0.1", () => {
+      origin = `http://127.0.0.1:${server.address().port}`;
+      resolve();
+    });
   });
-  const origin = `http://127.0.0.1:${server.address().port}`;
   return {
     url: `${origin}/#${token}`,
     close() {
-      for (const stream of streamClients) stream.end();
+      if (streamClients) for (const stream of streamClients) stream.end();
       server.close();
     },
   };
+}
+
+function sameOriginJson(req, url) {
+  return req.headers.origin === url.origin && req.headers["content-type"] === "application/json";
+}
+
+export function servePanel(adapter, sessionId) {
+  const streamClients = new Set();
+  return serveCanvas(panelAssets, async (req, res, url, send) => {
+    if (req.method === "GET" && url.pathname === "/state") return send(200, { ...adapter.snapshot(sessionId), capabilities: adapter.capabilities });
+    if (req.method === "GET" && url.pathname === "/history") return send(200, adapter.history(sessionId));
+    if (req.method === "GET" && url.pathname === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+      res.write(": connected\n\n");
+      streamClients.add(res);
+      const unsubscribe = adapter.subscribe(sessionId, revision => res.write(`data: ${revision}\n\n`));
+      res.on("close", () => { unsubscribe(); streamClients.delete(res); });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/state") {
+      if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
+      return send(200, adapter.update(sessionId, await body(req), "user"));
+    }
+    return send(404, { error: "Not found." });
+  }, streamClients);
+}
+
+export function serveOverview(actions) {
+  return serveCanvas(overviewAssets, async (req, _res, url, send) => {
+    if (req.method === "GET" && url.pathname === "/read") return send(200, actions.read());
+    if (req.method === "POST" && url.pathname === "/open_session") {
+      if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
+      return send(200, await actions.open_session(await body(req)));
+    }
+    return send(404, { error: "Not found." });
+  });
 }

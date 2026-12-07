@@ -11,12 +11,12 @@
   <header>
     <h1>Completion overview</h1>
     <div class="controls">
-      <label>Project <select id="project" disabled></select></label>
+      <label id="project-control" hidden>Project <select id="project" disabled></select></label>
       <button id="refresh" type="button" disabled>Refresh</button>
     </div>
   </header>
   <p id="error" role="alert" hidden></p>
-  <p id="status" role="status">Loading projects…</p>
+  <p id="status" role="status">Loading…</p>
   <section id="filters" aria-label="Filters" hidden>
     <div id="facets"></div>
     <div class="active-filters">
