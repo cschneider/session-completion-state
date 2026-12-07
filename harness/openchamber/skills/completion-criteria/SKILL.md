@@ -33,6 +33,9 @@ skill that does not mention the record does not make it optional.
    only after you sent the request or asked the question, and give the exact `unblock` condition
    and, if there is one, a `handoff` link. Missing evidence that you can still pursue keeps
    `next.kind: "agent"`.
+   A decision or approval only the user can give (merging, publishing, choosing between options)
+   is its own `check: "manual"` criterion, not part of another one. Before you end a turn that
+   waits on the user, set that criterion's `next` to `user` with the exact answer that unblocks it.
 6. **A work item's own end state is a criterion.** When the goal source is a work item (an issue,
    ticket or pull request), add a criterion with `endState: true` for the state that ends it, such
    as resolved, merged or closed, referencing that work item. When someone else brings it there,
@@ -46,7 +49,8 @@ skill that does not mention the record does not make it optional.
    `completed` needs every criterion met or waived. A merged change or a closed ticket is
    evidence for a criterion, not an outcome.
 
-Keep `status` to one or two sentences about where the work stands. Use `dueAt` on a criterion that
+Check the result of every `completion_update`; on an error, read the record again and retry, so
+the record never claims less or more than you reported to the user. Keep `status` to one or two sentences about where the work stands. Use `dueAt` on a criterion that
 has a deadline. Follow any `guidance` the record carries in addition to these rules.
 
 ## Example
