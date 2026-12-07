@@ -504,6 +504,83 @@ test("the consumer CLI seeds, looks up and lists records and exposes deletion ch
   }
 });
 
+test("the consumer CLI can seed and look up the same source in two harnesses", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "completion-harness-"));
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning",
+    ".github/extensions/completion/cli.mjs", ...args], { env: { ...process.env, COMPLETION_STATE_DIR: dir }, encoding: "utf8" }));
+  const seed = (session, harness) => cli("seed", session, "--consumer", "board", "--harness", harness,
+    "--source-url", source.url, "--source-kind", source.kind, "--source-ask", source.ask, "--source-identity", source.identity);
+  const lookup = (...args) => cli("lookup", "--identity", source.identity, ...args);
+  const copilot = { session: "s1", source: "initiating" };
+  const opencode = { session: "s2", source: "initiating" };
+  try {
+    seed(copilot.session, "copilot");
+    const seeded = cli("view", copilot.session);
+    assert.equal(seeded.harness, "copilot");
+    assert.equal(seeded.sessionState, "idle");
+    assert.deepEqual(lookup("--harness", "copilot"), [copilot]);
+    assert.deepEqual(lookup("--harness", "opencode"), []);
+    seed(opencode.session, "opencode");
+    assert.deepEqual(lookup("--harness", "copilot"), [copilot]);
+    assert.deepEqual(lookup("--harness", "opencode"), [opencode]);
+    assert.deepEqual(lookup(), [copilot, opencode]);
+
+    const fixture = await readFile(new URL("fixtures/store-v2.txt", import.meta.url), "utf8");
+    const { openLegacyStore } = await import(`data:text/javascript;base64,${Buffer.from(fixture).toString("base64")}`);
+    const legacy = openLegacyStore(join(dir, "completion.sqlite"));
+    try {
+      assert.deepEqual(legacy.lookup(source.identity), [copilot, opencode]);
+      assert.deepEqual(legacy.list().map(({ harness, sessionState }) => [harness, sessionState]),
+        [["copilot", "idle"], ["opencode", "idle"]]);
+    } finally {
+      legacy.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("harness-filtered lookup falls back to the URL within that harness", () => {
+  const store = openStore(":memory:");
+  try {
+    const { identity, ...urlOnly } = source;
+    const url = "https://EXAMPLE.test/issue/1/#comment";
+    store.seed("identity", "board", { harness: "opencode", source }, now);
+    store.seed("legacy", "board", { source: urlOnly }, now);
+    store.reportSession("legacy", "copilot", "active", later);
+    assert.deepEqual(store.lookup({ identity, url, harness: "copilot" }), [{ session: "legacy", source: "initiating" }]);
+    assert.deepEqual(store.lookup({ identity, url }), [{ session: "identity", source: "initiating" }]);
+    assert.deepEqual(store.lookup({ url, harness: "opencode" }), [{ session: "identity", source: "initiating" }]);
+    assert.throws(() => store.lookup({ url, harness: "Bad Harness" }), /Invalid harness/);
+  } finally {
+    store.close();
+  }
+});
+
+test("seeding harness metadata is atomic and preserves reported state", () => {
+  const store = openStore(":memory:");
+  try {
+    assert.throws(() => store.seed("s1", "board", { harness: "Bad Harness", source }, now), /Invalid harness/);
+    assert.throws(() => store.seed("s1", "board", { harness: "opencode", labels: [] }, now), /Invalid labels/);
+    assert.equal(store.view("s1"), null);
+    assert.deepEqual(store.changes(), []);
+    const before = store.seed("s1", "board", { source }, now);
+    const cursor = store.changes().at(-1).cursor;
+    assert.deepEqual(store.seed("s1", "board", { harness: "copilot" }, later), before);
+    assert.deepEqual(store.changes(cursor).map(({ kind }) => kind), ["session"]);
+    assert.equal(store.view("s1").sessionState, "idle");
+    assert.equal(store.reportSession("s1", "copilot", "active", later), true);
+    const changes = store.changes();
+    assert.deepEqual(store.seed("s1", "board", { harness: "copilot" }, later), before);
+    assert.throws(() => store.seed("s1", "board", { harness: "opencode", labels: { queue: "support" } }, later), /conflicts/);
+    assert.deepEqual(store.read("s1"), before);
+    assert.deepEqual(store.changes(), changes);
+    assert.equal(store.view("s1").sessionState, "active");
+  } finally {
+    store.close();
+  }
+});
+
 test("enumeration errors name the accepted values", () => {
   assert.throws(() => apply(initial(), { op: "source", id: "s", kind: "issue", url: "https://example.test/1", ask: "x" }),
     /source kind: use one of conversation, work-item, document/);

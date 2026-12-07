@@ -149,8 +149,8 @@ The `completion` command line offers the consumer interface:
 ```sh
 completion="node <plugin>/extensions/session-completion-state/cli.mjs"   # see `copilot plugin list` for <plugin>
 $completion list --label board/queue=support
-$completion lookup --url https://example.test/issue/1
-$completion seed <session> --consumer board \
+$completion lookup --url https://example.test/issue/1 --harness copilot
+$completion seed <session> --consumer board --harness copilot \
   --source-url https://example.test/issue/1 --source-kind work-item --source-ask "Fix the issue" \
   --label queue=support --writable owner --guidance skill:board-item
 $completion changes --follow
@@ -158,6 +158,13 @@ $completion changes --follow
 
 `view` and `export` print one record's view or a read-only snapshot with its history. The same
 functions are available in process from `store.mjs` through `openStore(databasePath())`.
+
+The same source can be owned by one session per harness. Use `lookup --harness <name>` to find
+only sessions in that harness, matching by source identity first and falling back to the
+normalized URL within the same harness. Omit `--harness` to search across harnesses.
+`seed --harness <name>` records the harness immediately with state `idle` until the harness
+reports its state. Seeding an existing session preserves its reported state and rejects a
+conflicting harness. The store API accepts `harness` in the seed input and lookup options.
 
 In OpenCode, archiving a session keeps its completion record. Deleting a session removes the
 record and its history, releases its goal sources from lookup, and emits a `deleted` entry in

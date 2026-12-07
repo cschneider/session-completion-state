@@ -9,8 +9,8 @@ const usage = `Usage: completion <command> [options]
 
   list [--label namespace/key=value]...   Record views; value "*" matches any value
   view <session>                          One record's view
-  lookup (--url <url> | --identity <id>)  Sessions whose active goal sources match
-  seed <session> --consumer <name> [--source-url <url> --source-kind <kind> --source-ask <text>
+  lookup (--url <url> | --identity <id>) [--harness <name>]  Sessions whose active goal sources match
+  seed <session> --consumer <name> [--harness <name>] [--source-url <url> --source-kind <kind> --source-ask <text>
        [--source-identity <id>]] [--label key=value]... [--writable key]... [--guidance <ref>]
   export <session>                        Read-only snapshot with history
   changes [--after <cursor>] [--follow]   Committed changes; --follow keeps polling
@@ -20,7 +20,7 @@ Set COMPLETION_STATE_DIR to use another store directory.`;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
-    label: { type: "string", multiple: true }, url: { type: "string" }, identity: { type: "string" },
+    label: { type: "string", multiple: true }, url: { type: "string" }, identity: { type: "string" }, harness: { type: "string" },
     consumer: { type: "string" }, "source-url": { type: "string" }, "source-kind": { type: "string" },
     "source-ask": { type: "string" }, "source-identity": { type: "string" }, writable: { type: "string", multiple: true },
     guidance: { type: "string" }, after: { type: "string" }, follow: { type: "boolean" }, help: { type: "boolean", short: "h" },
@@ -52,10 +52,10 @@ try {
       print(store.view(need(session, "session")));
       break;
     case "lookup":
-      print(store.lookup({ url: values.url, identity: values.identity }));
+      print(store.lookup({ url: values.url, identity: values.identity, harness: values.harness }));
       break;
     case "seed": {
-      const input = {};
+      const input = { harness: values.harness };
       if (values["source-url"]) input.source = { url: values["source-url"], kind: need(values["source-kind"], "--source-kind"),
         ask: need(values["source-ask"], "--source-ask"), ...(values["source-identity"] ? { identity: values["source-identity"] } : {}) };
       if (values.label) input.labels = pairs(values.label);
