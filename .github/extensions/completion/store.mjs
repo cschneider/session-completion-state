@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { initial, normalizeUrl, requireThat, summarize, transition, view } from "./core.mjs";
 
-const SCHEMA = 3;
+const SCHEMA = 2;
 const SESSION_STATES = ["active", "idle", "archived"];
 
 export function openStore(path) {
@@ -54,15 +54,22 @@ export function openStore(path) {
         `);
         for (const row of db.prepare("SELECT session, body FROM records").all()) index(row.session, JSON.parse(row.body));
       }
-      if (version < 3) db.exec("ALTER TABLE sessions ADD COLUMN directory TEXT; ALTER TABLE sessions ADD COLUMN gitRoot TEXT;");
-      db.exec(`PRAGMA user_version=${SCHEMA}`);
+      if (version < SCHEMA) db.exec(`PRAGMA user_version=${SCHEMA}`);
+      // Older installs use a four-column positional insert into sessions.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session_context (
+          session TEXT PRIMARY KEY, directory TEXT NOT NULL, gitRoot TEXT, at TEXT NOT NULL,
+          FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+        );
+      `);
     });
   } catch (error) {
     db.close();
     throw error;
   }
-  const meta = session => db.prepare(`SELECT s.harness, s.state AS sessionState, s.directory, s.gitRoot,
-      (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?`)
+  const meta = session => db.prepare(`SELECT s.harness, s.state AS sessionState, c.directory, c.gitRoot,
+      (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?
+      LEFT JOIN session_context c ON c.session=s.session`)
     .get(session, session);
   const viewOf = (session, record, now) => {
     const { harness, sessionState, updatedAt, directory, gitRoot } = meta(session);
@@ -169,14 +176,25 @@ export function openStore(path) {
       requireThat(!context || (typeof context.directory === "string" && context.directory.length > 0 &&
         (context.gitRoot == null || (typeof context.gitRoot === "string" && context.gitRoot.length > 0))), "Invalid directory context.");
       const changed = transaction(() => {
-        const current = db.prepare("SELECT harness, state, directory, gitRoot FROM sessions WHERE session=?").get(session);
-        const previous = current?.harness === harness ? current : null;
-        const directory = context?.directory ?? previous?.directory ?? null;
-        const gitRoot = (context ? context.gitRoot : previous?.gitRoot) ?? null;
-        if (previous?.state === state && previous.directory === directory && previous.gitRoot === gitRoot) return false;
-        db.prepare(`INSERT INTO sessions (session, harness, state, at, directory, gitRoot) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(session) DO UPDATE SET harness=excluded.harness, state=excluded.state, at=excluded.at,
-            directory=excluded.directory, gitRoot=excluded.gitRoot`).run(session, harness, state, now, directory, gitRoot);
+        const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
+          LEFT JOIN session_context c ON c.session=s.session WHERE s.session=?`).get(session);
+        const harnessChanged = current?.harness !== harness;
+        const stateChanged = current?.state !== state;
+        const gitRoot = context?.gitRoot ?? null;
+        const contextChanged = context && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
+        if (!harnessChanged && !stateChanged && !contextChanged) return false;
+        if (harnessChanged || stateChanged) {
+          db.prepare(`INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE
+            SET harness=excluded.harness, state=excluded.state, at=excluded.at`).run(session, harness, state, now);
+        }
+        if (contextChanged) {
+          db.prepare(`INSERT INTO session_context (session, directory, gitRoot, at) VALUES (?, ?, ?, ?)
+            ON CONFLICT(session) DO UPDATE SET directory=excluded.directory, gitRoot=excluded.gitRoot, at=excluded.at`)
+            .run(session, context.directory, gitRoot, now);
+        } else if (harnessChanged && !context && current?.directory) {
+          db.prepare("DELETE FROM session_context WHERE session=?").run(session);
+        }
+        // Consumers refresh their session views for state and metadata changes alike.
         db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
         return true;
       });

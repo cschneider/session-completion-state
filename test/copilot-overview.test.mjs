@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,18 +66,21 @@ test("the session action sends exactly one UUID deep link to the opener", async 
   assert.deepEqual(opened, [`ghapp://sessions/${copilot}`]);
 });
 
-test("schema 2 session metadata migrates and directory changes do not modify the record", async () => {
+test("directory metadata preserves the schema-2 store contract and completion record", async () => {
   const temp = await mkdtemp(join(tmpdir(), "completion-overview-"));
   const path = join(temp, "completion.sqlite");
+  const identity = "tracker:42";
   try {
     const original = openStore(path);
     record(original, copilot, "Existing record");
+    original.apply(copilot, 2, { op: "source", id: "request", kind: "work-item", identity,
+      url: "https://example.test/issues/42", ask: "Check the result", reason: "Fixture" }, "agent", now);
     original.reportSession(copilot, "copilot", "active", now);
     const before = original.read(copilot);
     const history = original.history(copilot);
     original.close();
     const v2 = new DatabaseSync(path);
-    v2.exec("ALTER TABLE sessions DROP COLUMN directory; ALTER TABLE sessions DROP COLUMN gitRoot; PRAGMA user_version=2;");
+    v2.exec("DROP TABLE IF EXISTS session_context;");
     v2.close();
 
     const migrated = openStore(path);
@@ -85,12 +88,29 @@ test("schema 2 session metadata migrates and directory changes do not modify the
       const handlers = adapter(migrated, () => copilot, assert.fail);
       assert.equal(migrated.view(copilot).sessionState, "active");
       assert.equal(migrated.view(copilot).directory, undefined);
-      handlers.report(copilot, "idle");
+      const cursor = migrated.changes().at(-1).cursor;
       handlers.reportDirectory(copilot, "/projects/sample/src", "/projects/sample");
+      assert.deepEqual(migrated.changes(cursor).map(({ kind }) => kind), ["session"]);
       assert.equal(migrated.view(copilot).directory, "/projects/sample/src");
       assert.equal(migrated.view(copilot).gitRoot, "/projects/sample");
+
+      const fixtureCode = await readFile(new URL("fixtures/store-v2.txt", import.meta.url), "utf8");
+      const { openLegacyStore } = await import(`data:text/javascript;base64,${Buffer.from(fixtureCode).toString("base64")}`);
+      const legacy = openLegacyStore(path);
+      try {
+        record(migrated, "ses_legacy", "Older harness record");
+        legacy.reportSession("ses_legacy", "opencode", "active", now);
+        legacy.reportSession(copilot, "copilot", "idle", now);
+        assert.deepEqual(legacy.list().map(({ session, harness, sessionState }) => [session, harness, sessionState]),
+          [[copilot, "copilot", "idle"], ["ses_legacy", "opencode", "active"]]);
+        assert.deepEqual(legacy.lookup(identity), [{ session: copilot, source: "request" }]);
+        assert.equal(migrated.view(copilot).directory, "/projects/sample/src");
+      } finally {
+        legacy.close();
+      }
       assert.equal(migrated.view(copilot).sessionState, "idle");
       assert.equal(migrated.reportSession(copilot, "copilot", "idle", now), false);
+      handlers.report(copilot, "idle");
       handlers.reportDirectory(copilot, "/projects/playground");
       assert.equal(migrated.view(copilot).gitRoot, null);
       assert.equal(overviewActions(migrated).read().records[0].repository, "playground");
