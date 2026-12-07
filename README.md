@@ -90,6 +90,19 @@ machine.
 - **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
   `plugin` folder to `plugins` and of its `skills` folder to `skills` in `opencode.json(c)`.
 
+### Completion overview in Copilot Desktop
+
+Open the **Completion overview** canvas from a session's canvas picker, or ask Copilot to open
+it. It shows completion records from all projects and harnesses in the local store, grouped by
+what needs action, what is waiting on others, what has been resolved, and what was archived with
+open work. Filter by **Harness** or, where a directory has been reported, **Repository** (the Git
+root's name, or the working directory's name outside a repository). A Copilot record acquires
+directory metadata the next time its session runs with an SDK that reports it.
+
+Select a Copilot row's title to open that session in Copilot Desktop. Rows without a Copilot
+session link, or whose opener reports a failure, show a selectable session ID and a **Copy
+session ID** button.
+
 If the skill is missing or from another release, `completion_read` returns a setup warning and the
 tools keep working.
 

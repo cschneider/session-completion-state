@@ -784,11 +784,11 @@
         return Promise.reject(new HostRequestError("HOST_UNAVAILABLE", "No host frame. This page is not in an iframe."));
       }
       return new Promise((resolve, reject) => {
-        const timer2 = setTimeout(() => {
+        const timer = setTimeout(() => {
           pending.delete(message.id);
           reject(new HostRequestError("HOST_TIMEOUT", "Host did not answer in time."));
         }, timeoutMs);
-        pending.set(message.id, { resolve, reject, timer: timer2 });
+        pending.set(message.id, { resolve, reject, timer });
         post(message);
       });
     };
@@ -1616,12 +1616,12 @@
     const { url, identity = "" } = source;
     const parsed = URL.parse(url);
     const path = parsed?.pathname ?? "";
-    const host2 = parsed?.hostname;
+    const host3 = parsed?.hostname;
     const jiraKey = /(?:^|\/)browse\/([A-Z][A-Z0-9_]*-\d+)(?:\/|$)/i.exec(path)?.[1];
     const github = /^\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)(?:\/|$)/.exec(path);
     const provider = identity?.split(":", 1)[0];
     if (provider === "jira-issue" || path.includes("/browse/")) {
-      return { type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey, name: jiraKey ?? host2 };
+      return { type: "jira", where: jiraKey?.toUpperCase().split("-")[0], label: jiraKey, name: jiraKey ?? host3 };
     }
     if (provider === "slack-thread" || /(?:^|\.)slack\.com$/i.test(parsed?.hostname ?? "")) {
       const channelId = /^[CGD][A-Z0-9]{2,}$/;
@@ -1636,7 +1636,7 @@
       const id = [...identityParts, ...names].find((value) => value && channelId.test(value));
       const name = names.find((value) => value && /^[a-z0-9_-]+$/i.test(value) && !channelId.test(value));
       const label = channelLabel ?? (name ? `#${name}` : void 0);
-      return { type: "slack", where: channelLabel ?? id, label, name: channelLabel ?? id ?? label ?? host2 };
+      return { type: "slack", where: channelLabel ?? id, label, name: channelLabel ?? id ?? label ?? host3 };
     }
     if (provider === "github-pr" || provider === "github-issue" || github) {
       const [, repo, kind, number] = github ?? [];
@@ -1645,10 +1645,10 @@
         type,
         where: repo,
         label: repo ? `${repo}#${number}` : void 0,
-        name: repo ? `${repo.split("/")[1]}#${number}` : host2
+        name: repo ? `${repo.split("/")[1]}#${number}` : host3
       };
     }
-    return { type: "other", name: host2 };
+    return { type: "other", name: host3 };
   }
   function sourceChips(view, initiating, primaryInfo) {
     const added = (view.sources ?? []).filter((source) => !source.removed && source !== initiating);
@@ -1702,17 +1702,21 @@
     const { type, where } = sourceInfo(initiatingSource(view), view.labels);
     const values = /* @__PURE__ */ new Map([["source", type], ["state", classify(view)]]);
     if (where) values.set("where", where);
+    if (view.harness) values.set("harness", view.harness);
+    if (view.repository) values.set("repository", view.repository);
     for (const label of view.labels ?? []) values.set(groupKey(label), label.value);
     return values;
   }
-  function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {} } = {}) {
+  function facets(views, { visibleGroups = new Set(Object.keys(columns)), selected = {}, sessionFacets = false } = {}) {
     const entries = /* @__PURE__ */ new Map();
     for (const [key, values] of Object.entries(selected)) {
       if (values.length) entries.set(key, new Map(values.map((value) => [value, 0])));
     }
     for (const view of views) {
-      if (!visibleGroups.has(classify(view))) continue;
+      const visible = visibleGroups.has(classify(view));
       for (const [key, value] of valuesFor(view)) {
+        const sessionFacet = key === "harness" || key === "repository";
+        if (sessionFacet ? !sessionFacets : !visible) continue;
         if (!entries.has(key)) entries.set(key, /* @__PURE__ */ new Map());
         const counts = entries.get(key);
         counts.set(value, (counts.get(value) ?? 0) + 1);
@@ -1728,9 +1732,13 @@
       { key: "source", label: "Source", groups: [{ key: "source", values: valuesForKey("source") }] },
       { key: "where", label: "Where", groups: [{ key: "where", values: valuesForKey("where") }] },
       { key: "labels", label: "Labels", groups: labelKeys.map((key) => ({ key, values: valuesForKey(key) })) },
-      { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] }
+      { key: "state", label: "State", groups: [{ key: "state", values: valuesForKey("state") }] },
+      ...sessionFacets ? [
+        { key: "harness", label: "Harness", groups: [{ key: "harness", values: valuesForKey("harness") }] },
+        { key: "repository", label: "Repository", groups: [{ key: "repository", values: valuesForKey("repository") }] }
+      ] : []
     ];
-    return menus.filter(({ groups }) => groups.some((group) => selected[group.key]?.length) || groups.reduce((count, group) => count + group.values.length, 0) >= 2);
+    return menus.filter(({ key, groups }) => groups.some((group) => selected[group.key]?.length) || groups.reduce((count, group) => count + group.values.length, 0) >= (key === "harness" || key === "repository" ? 1 : 2));
   }
   function facetValue(key, value) {
     if (key === "source") return sourceNames.get(value) ?? value;
@@ -1745,25 +1753,17 @@
     });
   }
 
-  // openchamber/overview/overview.mjs
-  var host = connectHost();
+  // .github/extensions/completion/overview-page.mjs
   var $ = (id) => document.getElementById(id);
-  var project = $("project");
-  var status = $("status");
-  var filterStorageKey = "overview-filters";
   var collapsibleGroups = new Map(["resolved", "archived"].map((key) => [key, $(key).closest("details")]));
   var expandedSources = /* @__PURE__ */ new Set();
-  var projectId = "";
-  var requestVersion = 0;
-  var refreshing = false;
   var visibleRecords = [];
   var facetMenus = [];
   var displayedFacets = "";
   var hasSnapshot = false;
   var displayed = "";
-  var projectsSubscribed = false;
-  var filterStorageOptions;
-  var preferencesChanged = false;
+  var host;
+  var hash = "";
   function node(tag, text, className) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -1777,20 +1777,26 @@
   function preferences() {
     const selection = /* @__PURE__ */ Object.create(null);
     const expanded = /* @__PURE__ */ new Set();
-    for (const [key, encoded] of new URLSearchParams(location.hash.slice(1))) {
+    for (const [key, encoded] of new URLSearchParams(hash)) {
       if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
       if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
     }
     return { selection, expanded };
   }
   function savePreferences({ selection, expanded }) {
-    preferencesChanged = true;
     const params = new URLSearchParams();
     for (const [key, values] of Object.entries(selection)) {
       for (const value of values) params.append(key, `value:${value}`);
     }
     for (const key of expanded) params.append("expanded", key);
-    location.hash = params.toString();
+    restorePreferences(params.toString());
+    host.savePreferences?.(hash);
+  }
+  function restorePreferences(value) {
+    const next = value.replace(/^#/, "");
+    if (next === hash) return;
+    hash = next;
+    renderResults();
   }
   function selectValue(key, value, checked) {
     const state = preferences();
@@ -1856,7 +1862,7 @@
     const chips = $("chips");
     const focusedIndex = Array.from(chips.children).indexOf(document.activeElement);
     const focusedMenu = document.activeElement?.dataset.menu;
-    const labels = { source: "Source", where: "Where", state: "State" };
+    const labels = { source: "Source", where: "Where", state: "State", harness: "Harness", repository: "Repository" };
     chips.replaceChildren(...active.map(({ key, value }) => {
       const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
       const chip = node("button", `${text} \u2715`, "chip");
@@ -1890,7 +1896,7 @@
   }
   function renderSourceChip({ tag, name, url, ask, primary, met }) {
     const source = URL.parse(url);
-    const canOpen = source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
+    const canOpen = host.openUrl && source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
     const chip = node(canOpen ? "button" : "span", "", "chip source-chip");
     if (primary) chip.classList.add("source-chip-primary");
     chip.title = [url, ask].filter(Boolean).join("\n");
@@ -1907,18 +1913,50 @@
     }
     return chip;
   }
+  function sessionIdControls(session) {
+    const controls = node("div", "", "session-id-controls");
+    const id = node("input", "", "session-id");
+    id.value = session;
+    id.readOnly = true;
+    id.setAttribute("aria-label", "Session ID");
+    const copy = node("button", "Copy session ID", "chip");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      id.focus();
+      id.select();
+      try {
+        await navigator.clipboard.writeText(session);
+      } catch {
+        showError("Could not copy automatically. Use your keyboard to copy the selected session ID.");
+      }
+    });
+    controls.append(id, copy);
+    return controls;
+  }
   function renderRow(view) {
     const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
     const entry = node("article", "", "record-row");
     const tag = node("span", sourceName, "source-tag");
     const text = node("div", "", "record-text");
-    const open = node("button", title, "record-title");
-    open.type = "button";
-    open.title = title;
-    open.addEventListener("click", () => host.openSession(session).catch((error) => showError(error.message)));
-    const heading = node("h3");
-    heading.append(open);
+    const canOpen = host.canOpenSession?.(view) ?? true;
+    const heading = node("h3", canOpen ? "" : title);
     text.append(heading);
+    if (canOpen) {
+      const open = node("button", title, "record-title");
+      open.type = "button";
+      open.title = title;
+      open.addEventListener("click", async () => {
+        try {
+          await host.openSession(session);
+        } catch (error) {
+          showError(error.message);
+          if (host.copyOnOpenFailure && !text.querySelector(".session-id-controls")) heading.after(sessionIdControls(session));
+        }
+      });
+      heading.append(open);
+    } else {
+      text.append(sessionIdControls(session));
+    }
     if (meta) {
       const line = node("p", meta, "meta");
       line.title = meta;
@@ -1966,31 +2004,86 @@
       details.open = expanded.has(key);
       if (!details.open) visibleGroups.delete(key);
     }
-    renderFacets(facets(visibleRecords, { visibleGroups, selected: selection }));
+    renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, sessionFacets: host.sessionFacets }));
     renderSelection(selection);
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
     for (const [key, views] of Object.entries(grouped)) {
       $(key).replaceChildren(...views.length ? views.map(renderRow) : [node("p", "No records", "meta")]);
-      const suffix = key === "resolved" ? " \xB7 last 7 days" : "";
+      const suffix = key === "resolved" && host.recentOnly ? " \xB7 last 7 days" : "";
       $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }
     updateTimes();
     $("groups").hidden = !hasSnapshot;
   }
-  function setRecords(records) {
-    visibleRecords = recent(records);
+  function setRecords(records, ready) {
+    hasSnapshot = ready;
+    $("groups").hidden = !ready;
+    visibleRecords = host.recentOnly ? recent(records) : records;
     const snapshot = JSON.stringify(visibleRecords);
     if (displayed === snapshot) {
       updateTimes();
-      return;
+    } else {
+      displayed = snapshot;
+      renderResults();
     }
-    displayed = snapshot;
-    renderResults();
+    return visibleRecords.length;
   }
+  function resetRecords() {
+    expandedSources.clear();
+    setRecords([], false);
+  }
+  function mountOverview(options) {
+    host = options;
+    $("refresh").addEventListener("click", host.refresh);
+    $("clear").addEventListener("click", (event) => {
+      event.preventDefault();
+      savePreferences({ ...preferences(), selection: {} });
+    });
+    for (const key of collapsibleGroups.keys()) {
+      $(`${key}-heading`).addEventListener("click", (event) => {
+        event.preventDefault();
+        const state = preferences();
+        if (!state.expanded.delete(key)) state.expanded.add(key);
+        savePreferences(state);
+      });
+    }
+    document.addEventListener("click", (event) => {
+      for (const { dropdown } of facetMenus) {
+        if (!dropdown.contains(event.target)) dropdown.open = false;
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const menu = facetMenus.find(({ dropdown }) => dropdown.open);
+      if (menu) {
+        event.preventDefault();
+        menu.dropdown.open = false;
+        menu.summary.focus();
+      }
+    });
+    const timer = setInterval(() => {
+      if (!document.hidden && !$("filters").contains(document.activeElement) && !facetMenus.some(({ dropdown }) => dropdown.open) && !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void host.refresh();
+    }, 1e4);
+    window.addEventListener("pagehide", () => clearInterval(timer), { once: true });
+  }
+
+  // openchamber/overview/overview.mjs
+  var host2 = connectHost();
+  var $2 = (id) => document.getElementById(id);
+  var project = $2("project");
+  var status = $2("status");
+  var filterStorageKey = "overview-filters";
+  var projectId = "";
+  var requestVersion = 0;
+  var refreshing = false;
+  var hasSnapshot2 = false;
+  var projectsSubscribed = false;
+  var filterStorageOptions;
+  var preferencesChanged = false;
   async function readBatch(sessions) {
     try {
-      const response = await host.serviceRequest({ method: "POST", path: "/overview", body: JSON.stringify({ sessions }) });
+      const response = await host2.serviceRequest({ method: "POST", path: "/overview", body: JSON.stringify({ sessions }) });
       const data = JSON.parse(response.body);
       if (response.status !== 200) throw new Error(data.error ?? "Completion is unavailable.");
       return data.records;
@@ -2005,9 +2098,9 @@
     const version = ++requestVersion;
     refreshing = true;
     showError("");
-    if (!hasSnapshot) status.textContent = "Loading sessions\u2026";
+    if (!hasSnapshot2) status.textContent = "Loading sessions\u2026";
     try {
-      const { state, sessions } = await host.listSessions(projectId);
+      const { state, sessions } = await host2.listSessions(projectId);
       if (version !== requestVersion) return;
       const views = [];
       const batchSize = 300;
@@ -2015,17 +2108,16 @@
         views.push(...await readBatch(sessions.slice(start, start + batchSize).map((session) => session.id)));
         if (version !== requestVersion) return;
       }
-      hasSnapshot = state === "ready" || sessions.length > 0;
-      $("groups").hidden = !hasSnapshot;
-      setRecords(views);
+      hasSnapshot2 = state === "ready" || sessions.length > 0;
+      const count = setRecords(views, hasSnapshot2);
       status.textContent = {
         error: "Some sessions could not be loaded.",
         loading: "Loading sessions\u2026",
-        ready: visibleRecords.length ? "" : "No current completion records for this project."
+        ready: count ? "" : "No current completion records for this project."
       }[state];
     } catch (error) {
       if (version !== requestVersion) return;
-      status.textContent = hasSnapshot ? "Showing records from the last successful refresh." : "";
+      status.textContent = hasSnapshot2 ? "Showing records from the last successful refresh." : "";
       showError(error.message);
     } finally {
       if (version === requestVersion) refreshing = false;
@@ -2034,50 +2126,34 @@
   function selectProject(id) {
     if (id === projectId) return;
     projectId = id;
-    expandedSources.clear();
     requestVersion++;
     refreshing = false;
-    hasSnapshot = false;
-    $("refresh").disabled = !id;
-    $("groups").hidden = true;
-    setRecords([]);
+    hasSnapshot2 = false;
+    $2("refresh").disabled = !id;
+    resetRecords();
     if (id) void refresh();
   }
+  mountOverview({
+    refresh,
+    recentOnly: true,
+    openSession: (session) => host2.openSession(session),
+    openUrl: (url) => host2.openUrl(url),
+    savePreferences(value) {
+      preferencesChanged = true;
+      location.hash = value;
+    }
+  });
+  $2("project-control").hidden = false;
+  status.textContent = "Loading projects\u2026";
   project.addEventListener("change", () => selectProject(project.value));
-  $("refresh").addEventListener("click", refresh);
-  $("clear").addEventListener("click", (event) => {
-    event.preventDefault();
-    savePreferences({ ...preferences(), selection: {} });
-  });
-  for (const key of collapsibleGroups.keys()) {
-    $(`${key}-heading`).addEventListener("click", (event) => {
-      event.preventDefault();
-      const state = preferences();
-      if (!state.expanded.delete(key)) state.expanded.add(key);
-      savePreferences(state);
-    });
-  }
-  document.addEventListener("click", (event) => {
-    for (const { dropdown } of facetMenus) {
-      if (!dropdown.contains(event.target)) dropdown.open = false;
-    }
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    const menu = facetMenus.find(({ dropdown }) => dropdown.open);
-    if (menu) {
-      event.preventDefault();
-      menu.dropdown.open = false;
-      menu.summary.focus();
-    }
-  });
+  restorePreferences(location.hash);
   window.addEventListener("hashchange", () => {
     preferencesChanged = true;
-    renderResults();
-    void host.storage.set(filterStorageKey, location.hash, filterStorageOptions).catch(() => {
+    restorePreferences(location.hash);
+    void host2.storage.set(filterStorageKey, location.hash, filterStorageOptions).catch(() => {
     });
   });
-  host.onReady(({ theme, directory, features }) => {
+  host2.onReady(({ theme, directory, features }) => {
     const root = document.documentElement;
     root.dataset.colorMode = theme.mode;
     root.style.setProperty("--source-primary", theme.tokens?.primary ?? "");
@@ -2086,12 +2162,12 @@
     projectsSubscribed = true;
     filterStorageOptions = features?.deviceStorage ? { scope: "device" } : void 0;
     if (!location.hash) {
-      void host.storage.get(filterStorageKey, filterStorageOptions).then((hash) => {
-        if (!preferencesChanged && !location.hash && typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
+      void host2.storage.get(filterStorageKey, filterStorageOptions).then((hash2) => {
+        if (!preferencesChanged && !location.hash && typeof hash2 === "string" && hash2.startsWith("#")) location.hash = hash2;
       }).catch(() => {
       });
     }
-    void host.onProjects(({ state, projects }) => {
+    void host2.onProjects(({ state, projects }) => {
       project.replaceChildren(...projects.map(({ id, name }) => new Option(name, id)));
       project.disabled = !projects.length;
       const current = projects.find(({ id }) => id === projectId) ?? projects.find((item) => item.directory === directory);
@@ -2106,11 +2182,5 @@
       showError(error.message);
     });
   });
-  var timer = setInterval(() => {
-    if (!document.hidden && !$("filters").contains(document.activeElement) && !facetMenus.some(({ dropdown }) => dropdown.open) && !document.activeElement?.matches("input, select, textarea, [contenteditable]")) void refresh();
-  }, 1e4);
-  window.addEventListener("pagehide", () => {
-    clearInterval(timer);
-    host.dispose();
-  }, { once: true });
+  window.addEventListener("pagehide", () => host2.dispose(), { once: true });
 })();

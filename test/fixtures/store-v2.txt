@@ -1,0 +1,47 @@
+// Compatibility fixture: the SQLite operations from store.mjs in 0.5.12 for a version-2
+// database. Kept independent of Git history so it also runs in shallow checkouts.
+import { DatabaseSync } from "node:sqlite";
+
+export function openLegacyStore(path) {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
+    const { user_version: version } = db.prepare("PRAGMA user_version").get();
+    if (version > 2) throw new Error("The completion database requires a newer extension.");
+    if (version !== 2) throw new Error("Expected an initialized version-2 database.");
+    db.exec("PRAGMA user_version=2");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return {
+    reportSession(session, harness, state, now) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const current = db.prepare("SELECT harness, state FROM sessions WHERE session=?").get(session);
+        if (current?.harness !== harness || current.state !== state) {
+          db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET harness=excluded.harness, state=excluded.state, at=excluded.at")
+            .run(session, harness, state, now);
+          db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    list() {
+      return db.prepare("SELECT session, body FROM records ORDER BY session").all().map(({ session, body }) => {
+        const { harness, sessionState, updatedAt } = db.prepare(`SELECT s.harness, s.state AS sessionState,
+          (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?`)
+          .get(session, session);
+        return { session, harness, sessionState, updatedAt, record: JSON.parse(body) };
+      });
+    },
+    lookup(identity) {
+      return db.prepare("SELECT session, source FROM goal_sources WHERE identity=? ORDER BY session").all(identity)
+        .map(row => ({ ...row }));
+    },
+    close: () => db.close(),
+  };
+}

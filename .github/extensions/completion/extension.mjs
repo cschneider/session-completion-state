@@ -6,8 +6,31 @@ import { createCanvas, joinSession } from "@microsoft/copilot-sdk/extension";
 import { adapter } from "./adapter.mjs";
 import { SKILL, skillWarning } from "./api.mjs";
 import { databasePath } from "./paths.mjs";
+import { overviewActions } from "./overview-actions.mjs";
+import { sessionIdPattern } from "./session-id.mjs";
 import { openStore } from "./store.mjs";
-import { servePanel } from "./server.mjs";
+import { serveOverview, servePanel } from "./server.mjs";
+
+function canvasServer(title, serve) {
+  const instances = new Map();
+  return {
+    async open(ctx) {
+      if (!instances.has(ctx.instanceId)) instances.set(ctx.instanceId, serve(ctx));
+      const instance = instances.get(ctx.instanceId);
+      try {
+        return { url: (await instance).url, title };
+      } catch (error) {
+        if (instances.get(ctx.instanceId) === instance) instances.delete(ctx.instanceId);
+        throw error;
+      }
+    },
+    async onClose(ctx) {
+      const instance = instances.get(ctx.instanceId);
+      instances.delete(ctx.instanceId);
+      if (instance) (await instance).close();
+    },
+  };
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const version = (() => {
@@ -33,7 +56,7 @@ if (resolve(here) !== resolve(standalone) && existsSync(join(standalone, "versio
   const handlers = adapter(store, () => session?.sessionId, message => {
     void session.log(message, { level: "warning" });
   }, { setupWarning: skillWarning(skill, version), send: prompt => session.send({ prompt }) });
-  const panels = new Map();
+  const overview = overviewActions(store);
   const empty = { type: "object", additionalProperties: false };
   session = await joinSession({
     tools: { definitions: handlers.tools },
@@ -45,23 +68,37 @@ if (resolve(here) !== resolve(standalone) && existsSync(join(standalone, "versio
       inputSchema: empty,
       actions: [{ name: "read", description: "Read this session's completion record.",
         inputSchema: empty, handler: ctx => handlers.snapshot(ctx.sessionId) }],
-      async open(ctx) {
+      ...canvasServer("Completion", ctx => {
         handlers.snapshot(ctx.sessionId);
-        if (!panels.has(ctx.instanceId)) panels.set(ctx.instanceId, servePanel(handlers, ctx.sessionId));
-        try {
-          return { url: (await panels.get(ctx.instanceId)).url, title: "Completion" };
-        } catch (error) {
-          panels.delete(ctx.instanceId);
-          throw error;
-        }
-      },
-      async onClose(ctx) {
-        const panel = panels.get(ctx.instanceId);
-        panels.delete(ctx.instanceId);
-        if (panel) (await panel).close();
-      },
+        return servePanel(handlers, ctx.sessionId);
+      }),
+    }), createCanvas({
+      id: "completion-overview",
+      displayName: "Completion overview",
+      description: "See completion records across local sessions.",
+      inputSchema: empty,
+      actions: [
+        { name: "read", description: "List local completion records.", inputSchema: empty, handler: overview.read },
+        { name: "open_session", description: "Open a Copilot session by UUID.",
+          inputSchema: { ...empty, required: ["session"], properties: { session: { type: "string", pattern: sessionIdPattern } } },
+          handler: ctx => overview.open_session(ctx.input) },
+      ],
+      ...canvasServer("Completion overview", () => serveOverview(overview)),
     })] },
   });
   handlers.report(session.sessionId, "active");
   session.on("session.idle", () => handlers.report(session.sessionId, "idle"));
+  let hasContextEvent = false;
+  session.on("session.context_changed", ({ data, agentId }) => {
+    if (agentId || !data.cwd) return;
+    hasContextEvent = true;
+    handlers.reportDirectory(session.sessionId, data.cwd, data.gitRoot);
+  });
+  // Older hosts may not support metadata RPCs. The overview still works without directory data.
+  void (async () => {
+    const { workingDirectory } = await session.rpc.metadata.snapshot();
+    if (!workingDirectory || hasContextEvent) return;
+    const context = await session.rpc.metadata.getWorkingDirectoryContext({ cwd: workingDirectory }).catch(() => null);
+    if (!hasContextEvent) handlers.reportDirectory(session.sessionId, workingDirectory, context?.gitRoot);
+  })().catch(() => {});
 }

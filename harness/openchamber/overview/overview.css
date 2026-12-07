@@ -61,6 +61,7 @@ fieldset input { flex-shrink: 0; }
 .record-row:first-child { border-top: 1px solid var(--border); }
 .source-tag { justify-self: start; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .record-text { min-width: 0; }
+.session-id { max-width: 100%; margin-inline-end: 4px; font: inherit; cursor: text; }
 .record-title {
   border: 0; padding: 0; background: transparent; color: var(--focus); font-weight: 600;
   max-width: 100%; text-align: start; overflow-wrap: anywhere; overflow: hidden;
@@ -87,3 +88,4 @@ footer { justify-content: flex-end; font-size: 12px; color: var(--muted); overfl
   footer:not(:empty) { grid-column: 2; justify-content: flex-start; }
   footer:empty { display: none; }
 }
+[hidden] { display: none !important; }
