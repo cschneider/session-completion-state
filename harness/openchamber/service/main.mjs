@@ -572,6 +572,13 @@ function sessionApi(store, { setupWarning = null } = {}) {
   return { read, update, history: (session) => store.history(session).map(({ record, ...event }) => event) };
 }
 
+// .github/extensions/completion/overview.mjs
+var week = 7 * 24 * 60 * 60 * 1e3;
+var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+function ownRecords(views, harness) {
+  return views.filter((view2) => view2?.harness && view2.harness === harness);
+}
+
 // .github/extensions/completion/paths.mjs
 import { existsSync, linkSync, mkdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -929,7 +936,8 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
           `Expected a sessions array of at most ${overviewLimit} session IDs.`
         );
         const now = (/* @__PURE__ */ new Date()).toISOString();
-        return json(200, { records: [...new Set(sessions)].map((id2) => store.view(id2, now)).filter(Boolean) });
+        const views = [...new Set(sessions)].map((id2) => store.view(id2, now));
+        return json(200, { records: ownRecords(views, "opencode") });
       }
       const route = panelRoute.exec(url.pathname);
       if (!route || request.method !== "GET" && !(request.method === "POST" && !route[2])) return json(404, { error: "Unknown Completion request" });

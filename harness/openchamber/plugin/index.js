@@ -955,7 +955,10 @@ var plugin_default = {
     };
     try {
       await host.session.hook("context", (event) => {
-        const guidance = typeof event.sessionID === "string" ? guidanceText(state.store.read(event.sessionID)) : null;
+        const { sessionID } = event;
+        const record = typeof sessionID === "string" && SESSION.test(sessionID) ? state.store.read(sessionID) : null;
+        if (record) state.store.reportSession(sessionID, "opencode", "active");
+        const guidance = guidanceText(record);
         event.system.push({ type: "text", text: guidance ? `${GUIDE}
 ${guidance}` : GUIDE });
       });
