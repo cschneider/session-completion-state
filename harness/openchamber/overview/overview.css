@@ -53,12 +53,12 @@ fieldset input { flex-shrink: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 #groups { display: grid; gap: 18px; }
 #groups > * { min-width: 0; }
-.records { display: grid; }
+.records { display: grid; gap: 6px; }
 .record-row {
   display: grid; grid-template-columns: 6rem minmax(0, 1fr) fit-content(40%); gap: 10px;
-  align-items: start; padding: 8px 10px; background: var(--surface); border-bottom: 1px solid var(--border);
+  align-items: start; padding: 8px 10px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px;
 }
-.record-row:first-child { border-top: 1px solid var(--border); }
 .source-tag { justify-self: start; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .record-text { min-width: 0; }
 .session-id { max-width: 100%; margin-inline-end: 4px; font: inherit; cursor: text; }
