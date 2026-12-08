@@ -35,18 +35,29 @@ source. History entries that recorded scope changes stay as they are.
 
 ### Panel
 
-Sources appear only as the chip row under the headline. The **Goal sources** section is removed.
+Sources get their own group, built like **Quick Actions**: a `section` with `role="group"`, an
+`h2` heading **Sources** and one row of chips. It sits between the overview and **Quick Actions**
+and replaces both the chip row inside the overview and the collapsible **Goal sources** section.
 
 ```
-Sources  [JIRA SKYOPS-1234 ⋯]  [PR org/repo#412 ✓ ⋯]  [SLACK #thread ⋯]
+Session goal
+Fix the blocked queue and verify recovery
+Needs agent
+
+SOURCES
+[JIRA SKYOPS-1234 ⋯]  [PR org/repo#412 ✓ ⋯]  [SLACK #thread ⋯]
+
+QUICK ACTIONS
+[…]  […]
 ```
+
+Like **Quick Actions**, the group is hidden when there is nothing to show.
 
 - **Chip:** type tag, name, ✓ when the source's end-state criterion is met. The initiating source
   comes first and is outlined. Extra sources collapse behind **+N**, as today.
 - **Hover or focus:** a read-only popover with the link, the ask and the identity.
 - **⋯ menu:** the same popover with a **Remove…** action, which asks for a reason as today.
   Changing a source needs this explicit step, so hovering cannot change it.
-- A record without sources shows no row.
 
 The session goal heading stays the only place the objective is shown. Its fallback order (explicit
 goal, initiating source's ask, sole source's ask, sole criterion) is unchanged; the initiating
@@ -67,5 +78,5 @@ data model, and states the rules above under **Goal sources**.
 ## Testing
 
 - Core: scope writes are rejected; records with stored scope load and drop it on write.
-- Panel: chip popover content, the ⋯ menu's **Remove…**, no section and no row without sources,
+- Panel: the Sources group, chip popover content, the ⋯ menu's **Remove…**, the group hidden without sources,
   in both harnesses with the parity fixture.
