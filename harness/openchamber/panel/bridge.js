@@ -1582,7 +1582,10 @@
   var listeners = /* @__PURE__ */ new Set();
   var session;
   host.onReady(({ theme }) => {
-    document.documentElement.dataset.colorMode = theme.mode;
+    const root = document.documentElement;
+    root.dataset.colorMode = theme.mode;
+    root.style.setProperty("--source-primary", theme.tokens?.primary ?? "");
+    root.style.setProperty("--source-success", theme.tokens?.successText ?? "");
   });
   host.onSession((current) => {
     const next = current?.id ?? null;

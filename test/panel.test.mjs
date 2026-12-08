@@ -4,6 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { build } from "esbuild";
 
 async function chromeExecutable() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -18,7 +19,7 @@ function panelHost() {
   const record = { revision: 3, groups: [], criteria: [criterion],
     labels: [{ namespace: "session", id: "project-team", value: "Platform" }],
     sources: [
-      { kind: "document", url: "https://example.com/runbook", ask: "Verify the result" },
+      { kind: "document", url: "https://example.com/runbook", ask: "Verify the result", role: "initiating" },
       { kind: "document", url: "https://example.com/old", ask: "Old runbook", removed: true },
     ] };
   const params = new URL(location.href).searchParams;
@@ -59,13 +60,17 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
   page.setDefaultNavigationTimeout(15000);
   const source = new URL("../.github/extensions/completion/", import.meta.url);
   const html = await readFile(new URL("panel.html", source), "utf8");
-  const panel = html.replace("</head>", () => `<script>(${panelHost})();</script></head>`);
+  const panel = html.replace('<script type="module" src="panel.js"></script>', '<script src="panel.js" defer></script>')
+    .replace("</head>", () => `<script>(${panelHost})();</script></head>`);
+  const { outputFiles: [script] } = await build({ entryPoints: [fileURLToPath(new URL("panel.js", source))],
+    platform: "browser", format: "iife", bundle: true, write: false });
   await page.route("http://panel.test/**", async route => {
     const { pathname, search } = new URL(route.request().url());
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body:
       `<iframe sandbox="allow-scripts" src="panel.html${search}" style="width: 700px; height: 500px"></iframe>` });
     if (pathname === "/panel.html") return route.fulfill({ contentType: "text/html", body: panel });
-    if (pathname === "/panel.js" || pathname === "/panel.css") {
+    if (pathname === "/panel.js") return route.fulfill({ contentType: "text/javascript", body: script.text });
+    if (["/panel.css", "/source-chips.css"].includes(pathname)) {
       return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(1), source)) });
     }
     return route.abort();
@@ -142,11 +147,13 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     await page.goto("http://panel.test/");
     const frame = page.frameLocator("iframe");
     const overview = frame.locator("#overview");
-    const source = overview.getByRole("link", { name: "Verify the result" });
+    const source = overview.getByRole("group", { name: "Sources" }).getByRole("link", { name: "Link example.com" });
     await source.waitFor();
     assert.equal(await source.getAttribute("href"), "https://example.com/runbook");
     assert.equal(await overview.getByText("Platform").isVisible(), true);
-    assert.equal(await overview.getByText("Document").isVisible(), true);
+    assert.equal(await source.getAttribute("class"), "chip source-chip source-chip-primary");
+    assert.match(await source.getAttribute("title"), /Verify the result/);
+    assert.equal(await source.evaluate(el => getComputedStyle(el).borderRadius), "999px");
     assert.equal(await frame.getByText("Old runbook").count(), 0);
     assert.equal(await frame.locator("#sources").getAttribute("open"), null);
   });

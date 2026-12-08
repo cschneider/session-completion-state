@@ -721,8 +721,8 @@ test("every packaged copy of the completion-criteria skill matches the source", 
   assert.ok(capabilities.includes("sessions"));
   assert.equal(page.title, "Completion overview");
   const html = await readFile(page.entry, "utf8");
-  const assets = [...html.matchAll(/(?:src|href)="(overview\.(?:js|css))"/g)].map(([, asset]) => asset);
-  assert.deepEqual(assets.sort(), ["overview.css", "overview.js"]);
+  const assets = [...html.matchAll(/(?:src|href)="(overview\.(?:js|css)|source-chips\.css)"/g)].map(([, asset]) => asset);
+  assert.deepEqual(assets.sort(), ["overview.css", "overview.js", "source-chips.css"]);
   for (const asset of assets) {
     assert.ok((await readFile(new URL(asset, new URL(`../${page.entry}`, import.meta.url)))).length);
   }

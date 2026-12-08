@@ -1,4 +1,5 @@
 import { card, classify, columns, facets, facetValue, filter, recent } from "./overview.mjs";
+import { renderSourceChips } from "./source-chips.mjs";
 
 const $ = id => document.getElementById(id);
 const collapsibleGroups = new Map(["resolved", "archived"].map(key => [key, $(key).closest("details")]));
@@ -152,26 +153,6 @@ function updateTimes(now = Date.now()) {
   }
 }
 
-function renderSourceChip({ tag, name, url, ask, primary, met }) {
-  const source = URL.parse(url);
-  const canOpen = host.openUrl && source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
-  const chip = node(canOpen ? "button" : "span", "", "chip source-chip");
-  if (primary) chip.classList.add("source-chip-primary");
-  chip.title = [url, ask].filter(Boolean).join("\n");
-  chip.append(node("span", tag, "source-chip-tag"), node("span", name));
-  if (met) {
-    const check = node("span", "✓", "source-chip-met");
-    check.setAttribute("role", "img");
-    check.setAttribute("aria-label", "End state met");
-    chip.append(check);
-  }
-  if (canOpen) {
-    chip.type = "button";
-    chip.addEventListener("click", () => host.openUrl(source.href).catch(error => showError(error.message)));
-  }
-  return chip;
-}
-
 function sessionIdControls(session) {
   const controls = node("div", "", "session-id-controls");
   const id = node("input", "", "session-id");
@@ -271,28 +252,9 @@ function renderRow(view) {
     text.append(labels);
   }
   if (chips.length) {
-    const sources = node("div", "", "source-chips");
-    sources.setAttribute("role", "group");
-    sources.setAttribute("aria-label", "Sources");
-    sources.append(node("span", "Sources", "record-metadata-title"), ...chips.map(renderSourceChip));
-    if (overflow.length) {
-      const extra = overflow.map(renderSourceChip);
-      const toggle = node("button", "", "chip source-chip");
-      toggle.type = "button";
-      const update = () => {
-        const expanded = expandedSources.has(session);
-        toggle.textContent = expanded ? "Show fewer" : `+${overflow.length} more`;
-        toggle.setAttribute("aria-expanded", String(expanded));
-        for (const chip of extra) chip.hidden = !expanded;
-      };
-      toggle.addEventListener("click", () => {
-        if (!expandedSources.delete(session)) expandedSources.add(session);
-        update();
-      });
-      update();
-      sources.append(toggle, ...extra);
-    }
-    text.append(sources);
+    text.append(renderSourceChips({ chips, overflow }, { openUrl: host.openUrl, onError: showError,
+      expanded: expandedSources.has(session),
+      setExpanded: expanded => expanded ? expandedSources.add(session) : expandedSources.delete(session) }));
   }
   if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
   const footer = node("footer");

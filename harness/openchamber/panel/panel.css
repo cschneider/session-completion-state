@@ -33,8 +33,6 @@ small, label { color: var(--muted); }
 .record-labels { display: flex; flex-wrap: wrap; gap: 4px; }
 .record-label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; max-width: 100%;
   background: light-dark(#f3f5f7, #222a33); border-radius: 999px; padding: 1px 7px; font-size: 12px; }
-.record-sources { display: grid; gap: 4px; }
-.record-sources small { display: block; }
 details { margin: 8px 0; }
 summary { cursor: pointer; justify-content: flex-start; padding: 10px; font-weight: 600; }
 summary::before { content: "+"; color: var(--muted); }

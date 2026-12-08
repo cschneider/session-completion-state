@@ -6,7 +6,12 @@ const host = connectHost();
 const listeners = new Set();
 let session;
 
-host.onReady(({ theme }) => { document.documentElement.dataset.colorMode = theme.mode; });
+host.onReady(({ theme }) => {
+  const root = document.documentElement;
+  root.dataset.colorMode = theme.mode;
+  root.style.setProperty("--source-primary", theme.tokens?.primary ?? "");
+  root.style.setProperty("--source-success", theme.tokens?.successText ?? "");
+});
 host.onSession(current => {
   const next = current?.id ?? null;
   if (next === session) return;

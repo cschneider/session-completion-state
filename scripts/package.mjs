@@ -24,10 +24,10 @@ async function addSkill(root, name) {
 
 const extensionFiles = ["extension.mjs", "adapter.mjs", "api.mjs", "cli.mjs", "core.mjs", "paths.mjs", "server.mjs", "stop.mjs",
   "store.mjs", "panel.html", "panel.css", "panel.js", "overview.html", "overview.css", "overview.mjs", "overview-page.mjs",
-  "overview-actions.mjs", "session-id.mjs", "copilot-overview.mjs"];
+  "overview-actions.mjs", "session-id.mjs", "copilot-overview.mjs", "source-chips.mjs", "source-chips.css"];
 const node = { bundle: true, platform: "node", format: "esm", target: "node22", legalComments: "eof",
   define: { __COMPLETION_VERSION__: JSON.stringify(version) } };
-const page = (await readFile(`${source}/panel.html`, "utf8")).replace('<script src="panel.js" defer></script>',
+const page = (await readFile(`${source}/panel.html`, "utf8")).replace('<script type="module" src="panel.js"></script>',
   '<script src="bridge.js"></script>\n  <script src="panel.js" defer></script>');
 if (!page.includes("bridge.js")) throw new Error("panel.html no longer loads panel.js the expected way");
 const overviewPage = (await readFile(`${source}/overview.html`, "utf8")).replace(
@@ -47,11 +47,14 @@ await Promise.all([
     outfile: `${chamber}/panel/bridge.js` }),
   writeFile(`${chamber}/panel/index.html`, page),
   cp(`${source}/panel.css`, `${chamber}/panel/panel.css`),
-  cp(`${source}/panel.js`, `${chamber}/panel/panel.js`),
+  build({ bundle: true, platform: "browser", format: "iife", entryPoints: [`${source}/panel.js`],
+    outfile: `${chamber}/panel/panel.js` }),
+  cp(`${source}/source-chips.css`, `${chamber}/panel/source-chips.css`),
   build({ bundle: true, platform: "browser", format: "iife", legalComments: "eof", entryPoints: ["openchamber/overview/overview.mjs"],
     outfile: `${chamber}/overview/overview.js` }),
   writeFile(`${chamber}/overview/index.html`, overviewPage),
   cp(`${source}/overview.css`, `${chamber}/overview/overview.css`),
+  cp(`${source}/source-chips.css`, `${chamber}/overview/source-chips.css`),
   addSkill(chamber, "completion-criteria"),
   cp("LICENSE", `${chamber}/LICENSE`),
   cp("node_modules/@openchamber/sdk/LICENSE", `${chamber}/LICENSE-openchamber-sdk`),
