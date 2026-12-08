@@ -31,15 +31,48 @@ const clock = now => (now === undefined ? Date.now() : Date.parse(now));
 export const overdue = (c, now) => unresolved(c) && Boolean(c.dueAt) && Date.parse(c.dueAt) <= clock(now);
 export const nextKind = (c, now) => (overdue(c, now) ? "agent" : c.next.kind);
 
+/** The unresolved prerequisites a criterion waits for; empty when it can proceed. */
+export function waitingFor(record, c) {
+  return (c.after ?? []).map(key => record.criteria.find(x => x.id === key)).filter(x => x && unresolved(x));
+}
+export const pendingOn = (record, c) => unresolved(c) && waitingFor(record, c).length > 0;
+
+/** The criteria at the end of a pending criterion's prerequisite chains: the ones whose actors can act now. */
+export function unblockers(record, c) {
+  const seen = new Set();
+  const result = [];
+  const visit = criterion => {
+    for (const prerequisite of waitingFor(record, criterion)) {
+      if (seen.has(prerequisite.id)) continue;
+      seen.add(prerequisite.id);
+      if (pendingOn(record, prerequisite)) visit(prerequisite);
+      else result.push(prerequisite);
+    }
+  };
+  visit(c);
+  return result;
+}
+
+/** The unresolved criteria whose next actors owe action now, with pending ones replaced by their chains' ends. */
+function acting(record) {
+  const result = new Map();
+  for (const c of record.criteria.filter(unresolved)) {
+    for (const x of pendingOn(record, c) ? unblockers(record, c) : [c]) result.set(x.id, x);
+  }
+  return [...result.values()];
+}
+
 export function summarize(record, now) {
   const pending = record.criteria.filter(unresolved);
-  const kinds = new Set(pending.map(c => nextKind(c, now)));
+  const kinds = new Set(acting(record).map(c => nextKind(c, now)));
   const headline = record.outcome?.kind ?? (kinds.has("user") ? "needs-user"
     : !pending.length || kinds.has("agent") ? "needs-agent" : "waiting-on-others");
   return {
     headline,
     ready: eligible(record.criteria),
     overdue: pending.filter(c => overdue(c, now)).map(c => c.id),
+    pending: pending.filter(c => pendingOn(record, c)).map(c => ({ criterion: c.id, after: waitingFor(record, c).map(x => x.id),
+      unblockedBy: unblockers(record, c).map(x => ({ criterion: x.id, kind: nextKind(x, now), name: x.next.name })) })),
     groups: record.groups.map(g => ({ ...g, labels: g.labels ?? [],
       complete: eligible(record.criteria.filter(c => c.group === g.id)) })),
   };
@@ -65,7 +98,10 @@ export function view(record, { session, harness = null, sessionState = null, upd
     orphaned: sessionState === "archived" && !record.outcome && pending.length > 0,
     labels: record.labels ?? [], guidance: record.guidance ?? null,
     nextActors: pending.map(c => ({ criterion: c.id, group: c.group, kind: nextKind(c, now), name: c.next.name,
-      since: c.next.since, unblock: c.next.unblock, dueAt: c.dueAt ?? null, overdue: overdue(c, now) })),
+      since: c.next.since, unblock: c.next.unblock, dueAt: c.dueAt ?? null, overdue: overdue(c, now),
+      pending: pendingOn(record, c), after: waitingFor(record, c).map(x => x.id),
+      unblockedBy: pendingOn(record, c) ? unblockers(record, c).map(x => ({ criterion: x.id, kind: nextKind(x, now),
+        name: x.next.name })) : [] })),
     overdue: summary.overdue,
     groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
       complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
@@ -133,7 +169,7 @@ function addSource(record, input) {
   record.sources.push({ id: key, kind: input.kind, url, ask: text(input.ask, "source ask"),
     identity: input.identity ? text(input.identity, "source identity", 500) : null,
     role: record.sources.length ? "added" : "initiating", referredBy: input.referredBy ?? null,
-    include: [], exclude: [], scopeNote: "", removed: false });
+    removed: false });
 }
 
 export function safeLink(value) {
@@ -173,8 +209,6 @@ function refs(value, sources) {
     const source = one(sources, r?.source);
     requireThat(!source.removed, "Cannot reference a removed source.");
     const anchor = text(r.anchor, "anchor");
-    requireThat(!source.include.length || source.include.includes(anchor), "Anchor is outside the source scope.");
-    requireThat(!source.exclude.includes(anchor), "Anchor is excluded from the source scope.");
     return { source: source.id, anchor, revision: r.revision ? text(r.revision, "source revision") : null };
   });
   requireThat(new Set(result.map(r => JSON.stringify([r.source, r.anchor]))).size === result.length, "Duplicate source reference.");
@@ -204,9 +238,35 @@ function detach(record, source, keep) {
 
 const sessionLabelNamespace = "session";
 
-export function transition(previous, input, actor, now) {
+function findCycle(record, start) {
+  const path = [];
+  const visit = key => {
+    if (path.includes(key)) return [...path.slice(path.indexOf(key)), key];
+    path.push(key);
+    for (const next of record.criteria.find(c => c.id === key)?.after ?? []) {
+      const cycle = visit(next);
+      if (cycle) return cycle;
+    }
+    path.pop();
+    return null;
+  };
+  return visit(start);
+}
+
+// Records written before sources lost their scope keep it on disk until their next write.
+function normalize(record) {
+  for (const source of record.sources) {
+    delete source.include;
+    delete source.exclude;
+    delete source.scopeNote;
+  }
+  return record;
+}
+
+export function transition(stored, input, actor, now) {
   requireThat(input && typeof input === "object", "Expected a command.");
   const who = role(actor);
+  const previous = normalize(structuredClone(stored));
   const record = structuredClone(previous);
   const { op } = input;
   const reason = text(input.reason, "change reason");
@@ -265,17 +325,14 @@ export function transition(previous, input, actor, now) {
       break;
     }
     case "scope":
+      throw new CompletionError("invalid", "Sources have no scope. State what this session takes on in the source's ask, " +
+        "and retire a criterion with a reason for an ask that is not this session's work.");
     case "remove-source": {
-      requireThat(user, "Only the user can set scope or remove sources.");
+      requireThat(user, "Only the user can remove sources.");
       const source = one(record.sources, input.id);
       requireThat(!source.removed, "Source was removed.");
-      if (op === "scope") {
-        source.include = list(input.include, "include").map(x => text(x, "included anchor"));
-        source.exclude = list(input.exclude, "exclude").map(x => text(x, "excluded anchor"));
-        source.scopeNote = text(input.note, "scope note");
-      } else source.removed = true;
-      detach(record, source.id, r => !source.removed && (!source.include.length || source.include.includes(r.anchor))
-        && !source.exclude.includes(r.anchor));
+      source.removed = true;
+      detach(record, source.id, () => false);
       break;
     }
     case "label": {
@@ -310,15 +367,22 @@ export function transition(previous, input, actor, now) {
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
       const dueAt = input.dueAt === undefined ? old?.dueAt ?? null : input.dueAt === null ? null : time(input.dueAt, "due date");
       const endState = input.endState === undefined ? old?.endState ?? false : input.endState;
+      const after = input.after === undefined ? old?.after ?? [] : [...new Set(list(input.after, "after").map(x => {
+        const prerequisite = one(record.criteria, x);
+        requireThat(prerequisite.id !== key && active(prerequisite), "A prerequisite must be another active criterion.");
+        return prerequisite.id;
+      }))];
       requireThat(typeof endState === "boolean", "endState must be true or false.");
       requireThat(!endState || referencesWorkItem(record, references),
         "An endState criterion must reference a work-item source.");
       const current = { ...old, id: key, group, statement, check: input.check, refs: references, local,
         revision: (old?.revision ?? 0) + (!old || material ? 1 : 0), state,
-        recheck: material || (old?.recheck ?? false), next: assignment, dueAt, endState,
+        recheck: material || (old?.recheck ?? false), next: assignment, dueAt, endState, after,
         protected: user || (old?.protected ?? false), verdict: material ? null : old?.verdict ?? null };
       if (old) record.criteria[record.criteria.indexOf(old)] = current;
       else record.criteria.push(current);
+      const cycle = findCycle(record, key);
+      requireThat(!cycle, `Prerequisites would form a cycle: ${cycle?.join(" -> ")}.`);
       break;
     }
     case "draft": {
@@ -463,6 +527,9 @@ export function transition(previous, input, actor, now) {
     default:
       throw new CompletionError("invalid", "Unknown operation.");
   }
+  // A retired criterion no longer orders other work.
+  const retired = new Set(record.criteria.filter(c => !active(c)).map(c => c.id));
+  for (const c of record.criteria) if (c.after?.some(key => retired.has(key))) c.after = c.after.filter(key => !retired.has(key));
   if (record.outcome && op !== "outcome") {
     const previouslyUnresolved = new Set(previous.criteria.filter(unresolved).map(c => c.id));
     const newlyUnresolved = record.criteria.some(c => unresolved(c) && !previouslyUnresolved.has(c.id));

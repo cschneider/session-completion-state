@@ -34,7 +34,8 @@ Each session has one completion record:
 - **Goal sources:** where the work was asked for, starting with the thread or issue it came from,
   plus sources those refer to.
 - **Completion criteria:** what must be true for the work to be done, which goal source asked for
-  it, how each is checked, and who acts next.
+  it, how each is checked, and who acts next. A criterion that has to wait for other criteria lists
+  them in `after`; the panel shows it under **Pending** until they are resolved.
 - **Status:** where the work stands, in a sentence or two.
 - **Outcome:** how the work ended, with a reason.
 
@@ -113,7 +114,7 @@ If the `completion-criteria` skill is missing or from another release, `completi
 a setup warning and the tools keep working.
 
 No watcher, provider credentials, or Node package installation is required. The panel provides
-user corrections, evidence, waivers, source scope, labels, deadlines, and change history.
+user corrections, evidence, waivers, source removal, labels, deadlines, and change history.
 
 Automatic continuation is experimental and off until enabled for the session in the panel.
 Copilot uses its stop hook; OpenCode sends a synthetic follow-up to the same session after a

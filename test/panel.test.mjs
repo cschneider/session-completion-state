@@ -19,12 +19,20 @@ function panelHost() {
   const record = { revision: 3, groups: [], criteria: [criterion],
     labels: [{ namespace: "session", id: "project-team", value: "Platform" }],
     sources: [
-      { kind: "document", url: "https://example.com/runbook", ask: "Verify the result", role: "initiating" },
+      { id: "runbook", kind: "document", url: "https://example.com/runbook", ask: "Verify the result", role: "initiating",
+        identity: "doc:runbook" },
       { kind: "document", url: "https://example.com/old", ask: "Old runbook", removed: true },
     ] };
   const params = new URL(location.href).searchParams;
   const outcomeKind = params.get("outcome");
   const withDraft = params.has("draft");
+  const withPending = params.has("pending");
+  const summary = { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] };
+  if (withPending) {
+    record.criteria.push({ id: "apply", statement: "Apply the change", revision: 1, state: "open", group: null, refs: [],
+      after: ["check"], next: { kind: "agent", since: "2026-01-01" } });
+    summary.pending = [{ criterion: "apply", after: ["check"], unblockedBy: [{ criterion: "check", kind: "user", name: null }] }];
+  }
   if (withDraft) criterion.draft = { state: "pending", target: "https://example.com/issues/3", text: "Full draft\n\nFooter" };
   if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
@@ -43,7 +51,7 @@ function panelHost() {
         criterion.state = command.result;
         criterion.verdict = { actor: "user", evidence: command.evidence };
       }
-      return { record: structuredClone(record), summary: { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] },
+      return { record: structuredClone(record), summary: structuredClone(summary),
         capabilities: withDraft ? { draftApproval: true, shortcuts: [{ id: "status", label: "Status" }] } : {} };
     },
   };
@@ -127,7 +135,7 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     await page.goto("http://panel.test/?draft");
     const frame = page.frameLocator("iframe");
     const actions = frame.getByRole("group", { name: "Quick Actions" });
-    assert.equal(await actions.evaluate(el => el.previousElementSibling?.id), "overview");
+    assert.equal(await actions.evaluate(el => el.previousElementSibling?.id), "sources");
     assert.equal(await actions.evaluate(el => el.nextElementSibling?.querySelector("h2")?.textContent), "Needs action");
     await actions.getByRole("button", { name: "Status" }).click();
     const approve = frame.getByRole("button", { name: "Approve and send" });
@@ -143,11 +151,14 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       { op: "shortcut", id: "status" }, { op: "approve-draft", id: "check", criterionRevision: 2 },
     ]);
   });
-  await t.test("Record labels and active goal sources are visible before expanding source controls", async () => {
+  await t.test("Record labels show in the overview and sources in their own group with a details menu", async () => {
     await page.goto("http://panel.test/");
     const frame = page.frameLocator("iframe");
     const overview = frame.locator("#overview");
-    const source = overview.getByRole("group", { name: "Sources" }).getByRole("link", { name: "Link example.com" });
+    const group = frame.locator("#sources");
+    assert.equal(await group.evaluate(el => el.previousElementSibling?.id), "overview");
+    assert.equal(await overview.locator(".source-chips").count(), 0);
+    const source = group.getByRole("link", { name: "Link example.com" });
     await source.waitFor();
     assert.equal(await source.getAttribute("href"), "https://example.com/runbook");
     assert.equal(await overview.getByText("Platform").isVisible(), true);
@@ -155,6 +166,30 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     assert.match(await source.getAttribute("title"), /Verify the result/);
     assert.equal(await source.evaluate(el => getComputedStyle(el).borderRadius), "999px");
     assert.equal(await frame.getByText("Old runbook").count(), 0);
-    assert.equal(await frame.locator("#sources").getAttribute("open"), null);
+    const menu = group.locator(".source-menu");
+    assert.equal(await menu.isVisible(), false);
+    await group.getByRole("button", { name: "More about example.com" }).click();
+    assert.equal(await menu.getByText("Verify the result").isVisible(), true);
+    assert.equal(await menu.getByText("doc:runbook · initiating").isVisible(), true);
+    await frame.locator("h1").click();
+    assert.equal(await menu.isVisible(), false);
+    await group.getByRole("button", { name: "More about example.com" }).click();
+    await menu.getByRole("button", { name: "Remove…" }).click();
+    assert.equal(await frame.locator("#edit-title").textContent(), "Remove goal source");
+    assert.equal(await frame.getByText("Set scope").count(), 0);
+  });
+  await t.test("Pending criteria show their prerequisites in their own section", async () => {
+    await page.goto("http://panel.test/?pending");
+    const frame = page.frameLocator("iframe");
+    const pending = frame.locator("details.criterion-section");
+    await pending.waitFor();
+    assert.equal(await pending.locator("summary").textContent(), "Pending · 1");
+    assert.equal(await pending.getAttribute("open"), "");
+    assert.equal(await pending.locator(".after-chip").textContent(), "after: Verify the change · You");
+    assert.equal(await frame.locator(".unblocks").textContent(), "unblocks 1");
+    assert.equal(await frame.locator(".ready-count").textContent(), "Agent: 0 ready · 1 pending");
+    const sections = await frame.locator(".criterion-section").evaluateAll(els => els.map(el =>
+      el.querySelector(":scope > h2, :scope > summary").textContent));
+    assert.deepEqual(sections, ["Needs action", "Pending · 1"]);
   });
 });
