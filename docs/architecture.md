@@ -386,13 +386,17 @@ reflected when the host next delivers a session event. Copilot provides no sessi
 firstSeenAt }`. `firstSeenAt` is an ISO timestamp for the first observation of that attachment,
 preserved while it remains attached. `title` and `attachedBy` are `null` when the host does not
 supply them. The OpenChamber v1 event payload exposes URL and kind but omits title and
-attachment authorship. The panel displays the URL when title is unavailable. It does not
-assume that an unattributed issue link came from the user.
+attachment authorship. The panel displays the URL when title is unavailable.
 
-- If there is no active initiating source, the first link explicitly attributed to the user
-  can establish a provisional work-item source with `origin: "default"`. Links never create
-  criteria; the agent must explicitly confirm or replace a provisional source before using
-  it in a criterion. The panel labels it **from first link**.
+- If there is no active initiating source, the first link with host `kind: "issue"` can
+  establish a provisional work-item source with `origin: "default"`, regardless of authorship.
+  Pull requests, merge requests, and other links whose reported kind is not `issue` require
+  an explicit selection. Links never create criteria; the agent must confirm or replace the
+  provisional source before using it in a criterion. The panel labels it **from first link (issue)**.
+- `defaultSelection: { url, at, links: [{ url, kind }, …] }` records the selection time and the
+  ordered links visible at that moment. The record and its consumer view retain the snapshot
+  after confirmation, replacement or removal. A later snapshot may add or reorder links but
+  cannot displace a still-attached default, even if it shows another issue first.
 - With `op: "source", role: "initiating"`, the agent can confirm a provisional source by `id`
   and scoped `ask`, promote another existing source by `id`, or select a new one with `id`,
   `kind`, `url` and `ask`. A replaced confirmed

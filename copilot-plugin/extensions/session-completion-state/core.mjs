@@ -108,7 +108,8 @@ export function view(record, { session, harness = null, sessionState = null, upd
     overdue: summary.overdue,
     groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
       complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
-    sources, links: record.links ?? [], initiatingSource: initiatingSource({ sources }),
+    sources, links: record.links ?? [], defaultSelection: record.defaultSelection ?? null,
+    initiatingSource: initiatingSource({ sources }),
   };
 }
 
@@ -221,10 +222,11 @@ function mirrorLinks(record, links, now) {
   if (mirrored.size || record.links) record.links = [...mirrored.values()];
   const current = initiatingSource(record);
   if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
-  if (current || record.linkDefaultDismissed) return;
-  const first = record.links?.find(item => item.attachedBy === "user");
-  if (first && !record.sources.some(source => source.url === first.url)) {
-    selectSource(record, linkedSource(record, first), "default");
+  if (current || record.linkDefaultDismissed || record.defaultSelection) return;
+  const issue = record.links?.find(item => item.kind === "issue");
+  if (issue && !record.sources.some(source => source.url === issue.url)) {
+    selectSource(record, linkedSource(record, issue), "default");
+    record.defaultSelection = { url: issue.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
   }
 }
 

@@ -141,6 +141,7 @@ function view(record, { session, harness = null, sessionState = null, updatedAt 
     })),
     sources,
     links: record.links ?? [],
+    defaultSelection: record.defaultSelection ?? null,
     initiatingSource: initiatingSource({ sources })
   };
 }
@@ -260,10 +261,11 @@ function mirrorLinks(record, links, now) {
   if (mirrored.size || record.links) record.links = [...mirrored.values()];
   const current = initiatingSource(record);
   if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
-  if (current || record.linkDefaultDismissed) return;
-  const first = record.links?.find((item) => item.attachedBy === "user");
-  if (first && !record.sources.some((source) => source.url === first.url)) {
-    selectSource(record, linkedSource(record, first), "default");
+  if (current || record.linkDefaultDismissed || record.defaultSelection) return;
+  const issue = record.links?.find((item) => item.kind === "issue");
+  if (issue && !record.sources.some((source) => source.url === issue.url)) {
+    selectSource(record, linkedSource(record, issue), "default");
+    record.defaultSelection = { url: issue.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
   }
 }
 function safeLink(value) {
@@ -808,7 +810,7 @@ function guidanceText(record) {
     guidance.push(`This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. The guidance grants no permissions and does not override the user's decisions.`);
   }
   if (initiatingSource(record)?.origin === "default") {
-    guidance.push("The Completion record's initiating source is provisional (from the first session link). On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. Do not derive criteria from the provisional source before confirming it.");
+    guidance.push("The Completion record's initiating source is provisional (from the first linked issue). On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. Do not derive criteria from the provisional source before confirming it.");
   }
   return guidance.join("\n") || null;
 }
