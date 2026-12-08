@@ -24,9 +24,29 @@ small, label { color: var(--muted); }
 .session-goal h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .session-goal p { margin: 0; }
 .session-goal .muted { color: var(--muted); }
-#quick-actions { margin: 14px 0; }
-#quick-actions > h2 { font-size: 12px; color: var(--muted); }
-#quick-actions .row { justify-content: flex-start; }
+#quick-actions, #sources { margin: 14px 0; }
+:is(#quick-actions, #sources) > h2 { font-size: 12px; color: var(--muted); }
+:is(#quick-actions, #sources) .row { justify-content: flex-start; }
+#sources .source-chips { margin: 0; }
+.source-menu-button { border: 0; background: none; color: var(--muted); padding: 0 4px; line-height: 1; }
+.source-menu-button:hover, .source-menu-button[aria-expanded="true"] { color: var(--text); }
+.source-menu { position: absolute; z-index: 2; inset-block-start: calc(100% + 4px); inset-inline-start: 0;
+  display: grid; gap: 4px; width: max-content; max-width: min(320px, 80vw); padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  box-shadow: 0 6px 18px light-dark(#0002, #0008); overflow-wrap: anywhere; }
+.source-menu[hidden] { display: none; }
+.source-menu dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.source-menu dl { display: grid; gap: 2px; margin: 0; }
+.source-menu dd { margin: 0 0 4px; }
+.source-menu .row { justify-content: flex-start; }
+.ready-count { color: var(--muted); font-size: 12px; }
+.criterion-header .unblocks { flex: none; align-self: center; margin-inline: 4px; color: var(--focus); font-size: 11px; font-weight: 400; }
+.criterion.pending { opacity: .78; }
+.criterion.pending:hover, .criterion.pending:focus-within, .criterion.pending.expanded { opacity: 1; }
+.after-chip { display: inline-block; margin-inline-end: 4px; padding: 0 6px; border: 1px dashed var(--border); border-radius: 999px; }
+details.criterion-section { border: 0; background: none; margin: 14px 0; }
+details.criterion-section > summary { padding: 0; margin-bottom: 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+details.criterion-section > div { border: 0; padding: 0; }
 .record-metadata { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; margin: 10px 0 0; }
 .record-metadata dt { color: var(--muted); font-size: 12px; }
 .record-metadata dd { margin: 0; overflow-wrap: anywhere; }

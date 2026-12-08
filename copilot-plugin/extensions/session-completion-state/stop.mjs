@@ -1,10 +1,10 @@
-import { active, eligible, nextKind, unresolved } from "./core.mjs";
+import { active, eligible, nextKind, pendingOn, unresolved } from "./core.mjs";
 
 export function stopPolicy(record, run, limit = 4, now) {
   if (!record?.automatic || record.outcome) return { kind: "allow" };
   const current = record.criteria.filter(active);
   const ready = eligible(current);
-  if (current.length && !ready && !current.some(c => unresolved(c) && nextKind(c, now) === "agent")) {
+  if (current.length && !ready && !current.some(c => unresolved(c) && !pendingOn(record, c) && nextKind(c, now) === "agent")) {
     return { kind: "allow" };
   }
   if (run.count >= limit) return { kind: "limit" };

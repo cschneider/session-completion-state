@@ -13,20 +13,19 @@
   <header><h1>Completion</h1><label id="automatic-control"><input id="automatic" type="checkbox" disabled> Continue automatically (experimental)</label></header>
   <p id="error" role="alert" hidden></p>
   <section id="overview" aria-label="Session overview" aria-live="polite"></section>
+  <section id="sources" role="group" aria-labelledby="sources-title" hidden>
+    <h2 id="sources-title">Sources</h2>
+    <div class="row"></div>
+  </section>
   <section id="quick-actions" role="group" aria-labelledby="quick-actions-title" hidden>
     <h2 id="quick-actions-title">Quick Actions</h2>
     <div class="row"></div>
   </section>
   <div id="groups"></div>
-  <details id="sources"><summary>Goal sources</summary><div></div></details>
   <details id="history"><summary>Change history</summary><div></div></details>
   <dialog id="edit" aria-labelledby="edit-title">
     <h2 id="edit-title"></h2>
     <label id="edit-statement-label">Criterion<textarea id="edit-statement" maxlength="2000"></textarea></label>
-    <div id="edit-scope" hidden>
-      <label>Included anchors (one per line; blank means all)<textarea id="scope-include"></textarea></label>
-      <label>Excluded anchors (one per line)<textarea id="scope-exclude"></textarea></label>
-    </div>
     <label>Reason or evidence<textarea id="edit-reason" maxlength="2000" required></textarea></label>
     <p id="edit-error" role="alert" hidden></p>
     <div class="row"><button id="cancel" type="button">Cancel</button><button id="save" type="button">Save</button></div>

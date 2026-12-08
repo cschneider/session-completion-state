@@ -62,7 +62,7 @@ test("rows put the initiating chip first, omit removed sources, and separate ove
     ["PR", "demo#4", true, true], ["Jira", "DEMO-12", false, false], ["Slack", "C12345", false, false],
     ["Issue", "repo#31", false, false], ["Link", "example.org", false, false],
   ]);
-  assert.deepEqual(chips[0], { tag: "PR", name: "demo#4", url: primary.url, ask: primary.ask, primary: true, met: true });
+  assert.deepEqual(chips[0], { id: primary.id, tag: "PR", name: "demo#4", url: primary.url, ask: primary.ask, identity: null, primary: true, met: true });
   assert.deepEqual(overflow.map(chip => chip.name), ["C67890", "docs.example.org"]);
   assert.deepEqual(card({ sources: sources.slice(0, 6) }).overflow, []);
   assert.deepEqual(card({ sources: [added(jira), { ...pr, removed: true }] }).chips.map(chip => chip.primary), [false]);

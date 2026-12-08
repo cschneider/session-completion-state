@@ -76,8 +76,8 @@ export function sourceChips(view, initiating = initiatingSource(view), primaryIn
   const chips = ordered.map(source => {
     const primary = source === initiating;
     const { type, name } = primary ? primaryInfo : sourceInfo(source);
-    return { tag: chipTags[type], name: name ?? "Source", url: source.url, ask: source.ask,
-      primary, met: source.endState === "met" };
+    return { id: source.id, tag: chipTags[type], name: name ?? "Source", url: source.url, ask: source.ask,
+      identity: source.identity ?? null, primary, met: source.endState === "met" };
   });
   return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
 }

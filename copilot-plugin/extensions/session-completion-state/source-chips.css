@@ -10,3 +10,5 @@
 .source-chip-tag { color: var(--muted); font-size: 11px; }
 .source-chip-met { color: var(--source-success, light-dark(#1a7f37, #56d364)); }
 button.source-chip:hover, a.source-chip:hover { border-color: var(--focus); }
+.source-chip-item { position: relative; display: inline-flex; align-items: center; gap: 1px; max-width: 100%; }
+.source-chip-item[hidden] { display: none; }

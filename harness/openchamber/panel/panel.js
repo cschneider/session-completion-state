@@ -7,14 +7,44 @@
   var clock = (now) => now === void 0 ? Date.now() : Date.parse(now);
   var overdue = (c, now) => unresolved(c) && Boolean(c.dueAt) && Date.parse(c.dueAt) <= clock(now);
   var nextKind = (c, now) => overdue(c, now) ? "agent" : c.next.kind;
+  function waitingFor(record, c) {
+    return (c.after ?? []).map((key2) => record.criteria.find((x) => x.id === key2)).filter((x) => x && unresolved(x));
+  }
+  var pendingOn = (record, c) => unresolved(c) && waitingFor(record, c).length > 0;
+  function unblockers(record, c) {
+    const seen = /* @__PURE__ */ new Set();
+    const result = [];
+    const visit = (criterion) => {
+      for (const prerequisite of waitingFor(record, criterion)) {
+        if (seen.has(prerequisite.id)) continue;
+        seen.add(prerequisite.id);
+        if (pendingOn(record, prerequisite)) visit(prerequisite);
+        else result.push(prerequisite);
+      }
+    };
+    visit(c);
+    return result;
+  }
+  function acting(record) {
+    const result = /* @__PURE__ */ new Map();
+    for (const c of record.criteria.filter(unresolved)) {
+      for (const x of pendingOn(record, c) ? unblockers(record, c) : [c]) result.set(x.id, x);
+    }
+    return [...result.values()];
+  }
   function summarize(record, now) {
     const pending = record.criteria.filter(unresolved);
-    const kinds = new Set(pending.map((c) => nextKind(c, now)));
+    const kinds = new Set(acting(record).map((c) => nextKind(c, now)));
     const headline = record.outcome?.kind ?? (kinds.has("user") ? "needs-user" : !pending.length || kinds.has("agent") ? "needs-agent" : "waiting-on-others");
     return {
       headline,
       ready: eligible(record.criteria),
       overdue: pending.filter((c) => overdue(c, now)).map((c) => c.id),
+      pending: pending.filter((c) => pendingOn(record, c)).map((c) => ({
+        criterion: c.id,
+        after: waitingFor(record, c).map((x) => x.id),
+        unblockedBy: unblockers(record, c).map((x) => ({ criterion: x.id, kind: nextKind(x, now), name: x.next.name }))
+      })),
       groups: record.groups.map((g) => ({
         ...g,
         labels: g.labels ?? [],
@@ -55,7 +85,14 @@
         since: c.next.since,
         unblock: c.next.unblock,
         dueAt: c.dueAt ?? null,
-        overdue: overdue(c, now)
+        overdue: overdue(c, now),
+        pending: pendingOn(record, c),
+        after: waitingFor(record, c).map((x) => x.id),
+        unblockedBy: pendingOn(record, c) ? unblockers(record, c).map((x) => ({
+          criterion: x.id,
+          kind: nextKind(x, now),
+          name: x.next.name
+        })) : []
       })),
       overdue: summary.overdue,
       groups: summary.groups.map((g) => ({
@@ -133,10 +170,12 @@
       const primary = source === initiating;
       const { type, name } = primary ? primaryInfo : sourceInfo(source);
       return {
+        id: source.id,
         tag: chipTags[type],
         name: name ?? "Source",
         url: source.url,
         ask: source.ask,
+        identity: source.identity ?? null,
         primary,
         met: source.endState === "met"
       };
@@ -151,13 +190,20 @@
     if (className) element.className = className;
     return element;
   }
-  function sourceChip({ tag, name, url, ask, primary, met }, { openUrl, onError, linkFallback }) {
+  function sourceChip(data, options) {
+    const chip = chipElement(data, options);
+    if (!options.menu) return chip;
+    const item = node("span", "", "source-chip-item");
+    item.append(chip, options.menu(data));
+    return item;
+  }
+  function chipElement({ tag, name, url, ask, identity, primary, met }, { openUrl, onError, linkFallback }) {
     const source = URL.parse(url);
     const valid = source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
     const element = valid && openUrl ? "button" : valid && linkFallback ? "a" : "span";
     const chip = node(element, "", "chip source-chip");
     if (primary) chip.classList.add("source-chip-primary");
-    chip.title = [url, ask].filter(Boolean).join("\n");
+    chip.title = [url, ask, identity].filter(Boolean).join("\n");
     chip.append(node("span", tag, "source-chip-tag"), node("span", name));
     if (met) {
       const check = node("span", "\u2713", "source-chip-met");
@@ -179,7 +225,8 @@
     const row = node("div", "", "source-chips");
     row.setAttribute("role", "group");
     row.setAttribute("aria-label", "Sources");
-    row.append(node("span", "Sources", "record-metadata-title"), ...chips.map((chip) => sourceChip(chip, options)));
+    if (options.title !== false) row.append(node("span", "Sources", "record-metadata-title"));
+    row.append(...chips.map((chip) => sourceChip(chip, options)));
     if (overflow.length) {
       let expanded = options.expanded;
       const extra = overflow.map((chip) => sourceChip(chip, options));
@@ -226,6 +273,7 @@
   var historyVersion = 0;
   var nextRowId = 0;
   var sourcesExpanded = false;
+  var pendingOpen = null;
   var labels = {
     completed: "Completed",
     abandoned: "Abandoned",
@@ -274,7 +322,7 @@
       }
     }
   }
-  function begin(title, prepare, statement, scope) {
+  function begin(title, prepare, statement) {
     edit = { revision: snapshot.record.revision, prepare, focus: rowFocus() };
     $("edit-title").textContent = title;
     $("edit-reason").value = "";
@@ -282,9 +330,6 @@
     $("edit-statement-label").hidden = !editing;
     $("edit-statement").required = editing;
     $("edit-statement").value = statement ?? "";
-    $("edit-scope").hidden = !scope;
-    $("scope-include").value = scope?.include.join("\n") ?? "";
-    $("scope-exclude").value = scope?.exclude.join("\n") ?? "";
     message($("edit-error"), "");
     $("edit").showModal();
   }
@@ -303,6 +348,7 @@
     recheck: "M13 8a5 5 0 1 1-1.5-3.6L13 6m0-4v4H9",
     overdue: "M8 2 1.5 14h13L8 2Zm0 4v3m0 2.5v.1",
     blocked: "M5 2h6l3 3v6l-3 3H5l-3-3V5Zm1 6h4",
+    pending: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM6.5 5.5v5m3-5v5",
     correct: "M3 11 11 3l2 2-8 8H3v-2Zm6.5-6.5 2 2",
     mark: "m3 8 3 3 7-7"
   };
@@ -336,11 +382,13 @@
     tip.append(control, tooltip);
     return tip;
   }
-  function presentation(c, late) {
+  var actorName = (kind, name) => kind === "external" ? name : kind === "user" ? "You" : "Agent";
+  function presentation(c, late, waiting) {
     const pending = c.recheck || c.state === "open" || c.state === "blocked";
     if (!pending) return { order: 3, name: c.state, status: c.state === "met" ? "Met" : "Waived" };
     const kind = late ? "agent" : c.next.kind;
-    const actor = kind === "external" ? c.next.name : kind === "user" ? "You" : "Agent";
+    const actor = actorName(kind, c.next.name);
+    if (waiting) return { order: 4, actor, name: "pending", status: "Pending", after: waiting };
     const order = kind === "user" ? 0 : kind === "agent" ? 1 : 2;
     if (late) return { order, actor, name: "overdue", status: c.recheck ? "Overdue \xB7 Needs recheck" : "Overdue" };
     if (c.recheck) return { order, actor, name: "recheck", status: "Needs recheck" };
@@ -363,13 +411,17 @@
     toggle.append(icon("chevron"), title);
     const waitingActor = view2.order === 2 ? view2.actor?.trim() : "";
     let preview;
-    if (waitingActor) {
+    if (waitingActor || view2.after) {
       title.id = `${detail.id}-title`;
       preview = node2("span", "", "criterion-preview");
       preview.id = `${detail.id}-preview`;
-      preview.append(node2("strong", waitingActor));
-      const unblock = c.next.unblock?.trim();
-      if (unblock) preview.append(` \xB7 ${unblock}`);
+      if (view2.after) {
+        for (const label of view2.after) preview.append(node2("span", `after: ${label}`, "after-chip"));
+      } else {
+        preview.append(node2("strong", waitingActor));
+        const unblock = c.next.unblock?.trim();
+        if (unblock) preview.append(` \xB7 ${unblock}`);
+      }
       toggle.classList.add("has-preview");
       toggle.setAttribute("aria-labelledby", title.id);
       toggle.append(preview);
@@ -392,6 +444,11 @@
     });
     indicator.classList.add("criterion-status");
     row.append(indicator, toggle);
+    if (view2.unblocks) {
+      const count = node2("span", `unblocks ${view2.unblocks}`, "unblocks");
+      count.title = `${view2.unblocks} pending criterion(s) wait for this one`;
+      row.append(count);
+    }
     article.append(row, detail);
     if (view2.actor) {
       detail.append(node2("p", `Next: ${view2.actor}`));
@@ -512,10 +569,22 @@
     const late = new Set(summary.overdue);
     const groups = new Map(summary.groups.map((group) => [group.id, group]));
     const unused = new Set(groups.keys());
-    const buckets = Array.from({ length: 4 }, () => /* @__PURE__ */ new Map());
+    const buckets = Array.from({ length: 5 }, () => /* @__PURE__ */ new Map());
+    const pending = new Map((summary.pending ?? []).map((p) => [p.criterion, p]));
+    const byId = new Map(record.criteria.map((c) => [c.id, c]));
+    const blocking = /* @__PURE__ */ new Map();
+    for (const { after } of pending.values()) for (const key2 of after) blocking.set(key2, (blocking.get(key2) ?? 0) + 1);
+    const afterLabel = (key2) => {
+      const prerequisite = byId.get(key2);
+      if (!prerequisite) return key2;
+      const chain = pending.get(key2)?.unblockedBy ?? [];
+      const actors = chain.length ? chain.map((x) => actorName(late.has(x.criterion) ? "agent" : x.kind, x.name)) : [actorName(late.has(key2) ? "agent" : prerequisite.next.kind, prerequisite.next.name)];
+      return `${prerequisite.statement} \xB7 ${[...new Set(actors)].join(", ")}`;
+    };
     for (const c of record.criteria) {
       if (c.state === "retired") continue;
-      const view2 = presentation(c, late.has(c.id));
+      const view2 = presentation(c, late.has(c.id), pending.has(c.id) ? pending.get(c.id).after.map(afterLabel) : null);
+      view2.unblocks = blocking.get(c.id) ?? 0;
       const bucket = buckets[view2.order];
       if (!bucket.has(c.group)) bucket.set(c.group, []);
       bucket.get(c.group).push({ c, view: view2 });
@@ -523,11 +592,20 @@
     const sections = [
       ["Needs action", [0, 1]],
       ["Waiting on others", [2]],
+      ["Pending", [4]],
       ["Resolved", [3]]
     ];
     for (const [title, orders] of sections) {
-      const section = node2("section", "", "criterion-section");
-      section.append(node2("h2", title));
+      const count = orders.reduce((sum, order) => sum + [...buckets[order].values()].reduce((n, rows) => n + rows.length, 0), 0);
+      const collapsible = title === "Pending";
+      const section = node2(collapsible ? "details" : "section", "", "criterion-section");
+      if (collapsible) {
+        section.open = pendingOpen ?? count <= 3;
+        section.addEventListener("toggle", () => {
+          pendingOpen = section.open;
+        });
+        section.append(node2("summary", `Pending \xB7 ${count}`));
+      } else section.append(node2("h2", title));
       let groupId;
       let body;
       for (const order of orders) {
@@ -575,8 +653,9 @@
     const focus = rowFocus();
     const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map((el) => el.dataset.criterion));
     $("groups").replaceChildren();
-    const sourceBody = $("sources").querySelector("div");
-    sourceBody.replaceChildren();
+    const sourceRow = $("sources").querySelector(".row");
+    sourceRow.replaceChildren();
+    $("sources").hidden = true;
     if (!record) {
       $("overview").append(node2("p", "No completion record yet. Ask the session to track the outcomes for this work."));
       return;
@@ -589,45 +668,75 @@
       node2("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
       node2("p", record.outcome?.reason ?? record.status)
     );
+    if (summary.pending?.length) {
+      const waiting = new Set(summary.pending.map((p) => p.criterion));
+      const late = new Set(summary.overdue);
+      const ready = record.criteria.filter((c) => c.state !== "retired" && (c.recheck || ["open", "blocked"].includes(c.state)) && !waiting.has(c.id) && (late.has(c.id) || c.next.kind === "agent")).length;
+      $("overview").append(node2("p", `Agent: ${ready} ready \xB7 ${waiting.size} pending`, "ready-count"));
+    }
     if (summary.ready && !record.outcome) $("overview").append(node2("p", "Criteria are settled. No outcome has been recorded."));
     if (summary.overdue?.length) $("overview").append(node2("p", `${summary.overdue.length} overdue criterion(s).`, "wait"));
     if (record.guidance) $("overview").append(node2("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
     const sources = record.sources.filter((source) => !source.removed);
     appendRecordLabels($("overview"), record.labels ?? []);
-    if (sources.length) $("overview").append(renderSourceChips(sourceChips(view(record)), {
-      openUrl: host.openUrl,
-      onError: (error) => message($("error"), error),
-      linkFallback: true,
-      expanded: sourcesExpanded,
-      setExpanded: (expanded) => {
-        sourcesExpanded = expanded;
-      }
-    }));
+    if (sources.length) {
+      $("sources").hidden = false;
+      sourceRow.append(renderSourceChips(sourceChips(view(record)), {
+        openUrl: host.openUrl,
+        onError: (error) => message($("error"), error),
+        linkFallback: true,
+        title: false,
+        menu: sourceMenu,
+        expanded: sourcesExpanded,
+        setExpanded: (expanded) => {
+          sourcesExpanded = expanded;
+        }
+      }));
+    }
     renderCriteria(record, summary, open);
     restoreRowFocus(focus);
-    for (const source of sources) {
-      const el = node2("div", "", "row");
-      el.append(
-        evidenceLink(source.url, source.ask),
-        source.scopeNote ? ` \xB7 ${source.scopeNote}` : "",
-        source.identity ? node2("small", source.identity) : ""
-      );
-      const anchors = (id) => $(id).value.split("\n").map((line) => line.trim()).filter(Boolean);
-      el.append(button("Set scope", () => begin("Set goal source scope", (reason) => ({
-        op: "scope",
-        id: source.id,
-        include: anchors("scope-include"),
-        exclude: anchors("scope-exclude"),
-        note: reason,
-        reason
-      }), void 0, source)), button("Remove", () => begin("Remove goal source", (reason) => ({
-        op: "remove-source",
-        id: source.id,
-        reason
-      }))));
-      sourceBody.append(el);
+  }
+  function closeSourceMenus(except) {
+    for (const menu of document.querySelectorAll(".source-menu:not([hidden])")) {
+      if (menu === except) continue;
+      menu.hidden = true;
+      menu.previousElementSibling?.setAttribute("aria-expanded", "false");
     }
   }
+  function sourceMenu({ id, name, url, ask, identity, primary }) {
+    const wrapper = node2("span", "", "source-menu-wrapper");
+    const toggle = node2("button", "\u22EF", "source-menu-button");
+    toggle.type = "button";
+    toggle.setAttribute("aria-label", `More about ${name}`);
+    toggle.setAttribute("aria-expanded", "false");
+    const menu = node2("div", "", "source-menu");
+    menu.hidden = true;
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", name);
+    const details = node2("dl");
+    details.append(node2("dt", "Asks"), node2("dd", ask || "\u2014"));
+    if (identity || primary) details.append(node2("dt", "Identity"), node2("dd", [identity, primary ? "initiating" : ""].filter(Boolean).join(" \xB7 ")));
+    const actions = node2("div", "", "row");
+    actions.append(button("Remove\u2026", () => {
+      closeSourceMenus();
+      begin("Remove goal source", (reason) => ({ op: "remove-source", id, reason }));
+    }));
+    menu.append(evidenceLink(url, `${name} \u2197`), details, actions);
+    toggle.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const open = menu.hidden;
+      closeSourceMenus(menu);
+      menu.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    menu.addEventListener("click", (event) => event.stopPropagation());
+    wrapper.append(toggle, menu);
+    return wrapper;
+  }
+  document.addEventListener("click", () => closeSourceMenus());
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeSourceMenus();
+  });
   async function refresh() {
     const version = ++requestVersion;
     try {
@@ -730,10 +839,11 @@
       saveButton.disabled = false;
       $("automatic").disabled = true;
       renderQuickActions();
-      for (const id of ["sources", "history"]) {
-        $(id).open = false;
-        $(id).querySelector("div").replaceChildren();
-      }
+      pendingOpen = null;
+      $("sources").hidden = true;
+      $("sources").querySelector(".row").replaceChildren();
+      $("history").open = false;
+      $("history").querySelector("div").replaceChildren();
       for (const id of ["overview", "groups"]) $(id).replaceChildren();
       message($("error"), "");
       void refresh();

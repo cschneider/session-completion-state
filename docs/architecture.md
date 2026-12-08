@@ -31,7 +31,7 @@ conversations.
 | Source identity | A provider-stable identity of a goal source, such as an issue's immutable ID, supplied by the session |
 | Initiating source | The goal source the work started from |
 | Scope | The parts of a goal source that ask something of this session; set or confirmed by the user |
-| Anchor | The part of a goal source a criterion comes from, always inside its scope: a message, a comment, or a document section with its revision |
+| Anchor | The part of a goal source a criterion comes from: a message, a comment, or a document section with its revision |
 | Criterion | One condition that must be true for the work to be done, with the goal source it came from |
 | Criterion group | An optional named set of related criteria with a derived completion status |
 | Check | How a criterion is evaluated: agent `judgment` or `manual` user decision |
@@ -153,8 +153,6 @@ erDiagram
         string role "initiating or added"
         string referredBy "goal source that led to it"
         string ask "what it asks, in a sentence"
-        list scope "included and excluded anchors"
-        string scopeNote "one sentence on what is in scope"
         string state "active or removed"
     }
     SOURCE_REF {
@@ -185,6 +183,7 @@ erDiagram
         string state "open, met, waived, blocked, retired"
         bool needsRecheck "anchored requirement changed or could not be located"
         string dueAt "optional deadline; overdue is derived on read"
+        list after "criteria in the same record that must be resolved first"
     }
     VERDICT {
         string result
@@ -219,6 +218,15 @@ Use the first matching row:
 | Needs user | Any unresolved criterion needs the user |
 | Needs agent | Any unresolved criterion needs the agent; no non-retired criteria exist; or all non-retired criteria are settled but no outcome has been recorded |
 | Waiting on others | At least one criterion is unresolved and all unresolved criteria wait on named external parties |
+
+A criterion with unresolved prerequisites in `after` is **pending**: it cannot proceed yet,
+whatever its own next actor. The headline does not count a pending criterion's actor; it counts
+the actors at the end of its prerequisite chains instead, so a record whose only agent work is
+pending reads **Needs user** or **Waiting on others**. A criterion becomes ready in the same
+revision that resolves its last prerequisite. Prerequisites must be other active criteria of the
+same record and cannot form a cycle; retiring a criterion removes it from every `after` list.
+`after` records order, not the requirement, so changing it keeps the criterion's revision and
+verdict. Use it for order between criteria and `wait` for a handoff outside the session.
 
 These are computed, not stored. The panel and dashboards show the specific terminal outcome
 and its reason; only **Completed** means success. A dashboard can also show the full set of
@@ -308,7 +316,7 @@ and cannot inherit the staging verdict.
 | User | Said in the session | None | Only by the user; local until moved |
 
 - **Each source reference points to its own anchor and revision.** When a source changes, the
-  session compares the anchored material within scope. If it still asks for the same thing,
+  session compares the anchored material. If it still asks for the same thing,
   updating the reference alone does not invalidate the verdict. If one source adds a
   different requirement and another still asks for the original, the session records the new
   requirement separately. If the existing criterion changes, it needs a fresh verdict.
@@ -323,29 +331,18 @@ and cannot inherit the staging verdict.
   a deviation with a reason, and the session proposes to update the document. A criterion from a
   conversation can be waived with a plain reason.
 
-### Scope
+### What a source asks of this session
 
-A goal source does not always ask everything of one session. A requirements document may cover
-several pieces of work, a thread may contain three asks of which this session handles one, and an
-issue may list acceptance criteria split across sessions. The **scope** of a goal source records
-which parts belong to this session.
+A goal source does not always ask everything of one session: a thread may contain three asks of
+which this session handles one. The criteria that reference a source are what this session owes
+it; a source has no separate scope.
 
-- **Form.** A list of anchors to include, optionally with anchors to exclude, and one sentence
-  describing the scope, such as "only the storage part; the user interface is separate work".
-  The sentence carries the intent when the scope does not follow section boundaries.
-- **Default.** Conversations and work items default to the whole source. For a large document the
-  session proposes a scope and the user confirms or edits it, instead of every requirement in it
-  becoming a goal.
-- **Criteria stay inside the scope.** The session derives criteria only from anchors inside the
-  scope; content outside it is not a goal of this session, whatever it asks for.
-- **Changes outside the scope are ignored.** When a goal source changes, the session considers only
-  changes inside the scope, and reads only the scoped parts.
-- **Changing the scope.** Narrowing it detaches references that fall outside, with "out of scope"
-  as the reason. Widening it lets the session derive criteria from the newly included parts.
-- **Scope survives revisions or is flagged.** If a scoped section is renamed or removed in a new
-  revision, the session flags the scope for the user instead of silently dropping or guessing it.
-- **The user decides scope.** The session proposes and the user confirms; the session does not
-  narrow a scope on its own to make work look finished.
+- **The ask says what this session takes on**, including exclusions where they matter, such as
+  "Fix the blocked queue (alert and runbook are separate work)".
+- **An ask that is not this session's work** gets no criterion. If a criterion for it exists, it is
+  retired with a reason, so the decision is visible in history.
+- **Source changes** lead to a recheck only of criteria whose anchors are affected.
+- **For a large document**, the session goal names the part this session covers.
 
 ### Moving goals
 
@@ -478,8 +475,8 @@ on startup as well as future deadlines while running.
 
 | Actor | Can |
 |---|---|
-| Session model | Set the session goal, add goal sources, propose scopes, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
-| User | Everything the model can, plus set scopes, remove goal sources, waive criteria and override verdicts |
+| Session model | Set the session goal, add goal sources, create, revise and retire agent-managed criteria, record verdicts, status and outcomes |
+| User | Everything the model can, plus remove goal sources, waive criteria and override verdicts |
 | Consumer that created the session | Seed the record, own its label namespace and set guidance; never write criteria, verdicts, status or outcomes |
 | Deadline evaluator (Phase 3) | Wake idle sessions with due criteria; never record verdicts |
 | Other consumers | Read |
@@ -487,8 +484,7 @@ on startup as well as future deadlines while running.
 The agent manages criteria without an approval round. A material edit or retirement records
 what changed and why; retirement is not evidence that the work was done. If a criterion is
 replaced or split, its history retains the links to the replacement criteria. The model
-cannot override an explicit user correction, waiver, deletion, or verdict override, change
-user-set scope, or re-add a source the user removed. This protects user decisions without
+cannot override an explicit user correction, waiver, deletion, or verdict override, or re-add a source the user removed. This protects user decisions without
 requiring the user to approve ordinary maintenance.
 
 A user decision made in the session counts like one made in the panel: the model records a

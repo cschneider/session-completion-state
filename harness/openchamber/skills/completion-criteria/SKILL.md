@@ -23,6 +23,9 @@ skill that does not mention the record does not make it optional.
    `op: "source"` and the `kind` it came from: `conversation` (a chat thread), `work-item` (an issue
    or ticket) or `document` (requirements or a design). Reference it from each criterion with
    `refs`. A request made only in this session needs no source; set `local: true`.
+   Write the source's `ask` as what this session takes on from it, with exclusions where they
+   matter. Sources have no scope: an ask that is not this session's work gets no criterion, or its
+   criterion is retired with a reason.
 3. **Choose the check.** Use `check: "judgment"` when evidence available to the session can decide
    the criterion. Use `check: "manual"` only when the user must decide.
 4. **Record a verdict as soon as evidence establishes it** (`op: "verdict"`, `result: "met"`, the
@@ -38,6 +41,10 @@ skill that does not mention the record does not make it optional.
    waits on the user, set that criterion's `next` to `user` with the exact answer that unblocks it.
    The user decides it either in the panel or by answering in the session; for a session answer,
    record the verdict with `userDecision` set to the user's exact words.
+   When a criterion cannot be checked or done before another criterion is resolved, record that
+   order with `after` (the other criteria's ids) on the criterion instead of `wait`, and keep its
+   own `next` as it would be once it can proceed. The record then shows it as pending and names
+   the prerequisites' actors as next.
 6. **A work item's own end state is a criterion.** When the goal source is a work item (an issue,
    ticket or pull request), add a criterion with `endState: true` for the state that ends it, such
    as resolved, merged or closed, referencing that work item. When someone else brings it there,

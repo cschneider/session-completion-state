@@ -41,7 +41,7 @@ test("an explicit session goal supersedes a legacy source ask without rewriting 
     });
     const inertElement = { addEventListener() {}, querySelector: () => inertElement };
     const displayGoal = runInNewContext(`${panel.text}\nsessionGoal`, {
-      location: { hash: "" }, document: { getElementById: () => inertElement },
+      location: { hash: "" }, document: { getElementById: () => inertElement, addEventListener() {} },
       completionHost: { request: () => new Promise(() => {}) }, setInterval() {},
     });
     assert.equal(displayGoal(legacy), source.ask);
@@ -241,19 +241,72 @@ test("rechecks reject old evidence and user decisions cannot be overridden by th
   assert.throws(() => apply(r, { op: "automatic", enabled: true }), /Only the user/);
 });
 
-test("scope and confirmed withdrawals detach only affected references", () => {
+test("sources have no scope; removing a source detaches only its references", () => {
   let r = apply(initial(), { op: "source", id: "doc", url: "https://example.test/doc", kind: "document", ask: "Verify." });
   r = apply(r, criterion("a", { refs: [{ source: "doc", anchor: "a" }] }));
   r = apply(r, criterion("b", { local: true, refs: [{ source: "doc", anchor: "b" }] }));
   r = apply(r, verdict("b"));
   assert.throws(() => apply(r, { op: "retire", id: "a" }), /Withdraw/);
-  r = apply(r, { op: "scope", id: "doc", include: ["b"], exclude: [], note: "Only B" }, "user");
-  assert.equal(r.criteria[0].state, "retired");
-  assert.throws(() => apply(r, criterion("c", { refs: [{ source: "doc", anchor: "c" }] })), /outside/);
+  assert.throws(() => apply(r, { op: "scope", id: "doc", include: ["b"], exclude: [], note: "Only B" }, "user"), /no scope/);
+  assert.throws(() => apply(r, { op: "remove-source", id: "doc" }), /Only the user/);
   r = apply(r, { op: "remove-source", id: "doc" }, "user");
+  assert.equal(r.criteria[0].state, "retired");
   assert.equal(r.criteria[1].state, "met");
   assert.equal(r.criteria[1].refs.length, 0);
   assert.throws(() => apply(r, { op: "source", id: "new", url: "https://example.test/doc", kind: "document", ask: "Again" }), /removed/);
+});
+
+test("stored source scope is dropped on the next write without a revision for a no-op", () => {
+  let r = apply(initial(), { op: "source", id: "doc", url: "https://example.test/doc", kind: "document", ask: "Verify." });
+  r = apply(r, criterion("a", { refs: [{ source: "doc", anchor: "outside-old-scope" }] }));
+  const legacy = structuredClone(r);
+  Object.assign(legacy.sources[0], { include: ["x"], exclude: ["y"], scopeNote: "Only X" });
+  const same = apply(legacy, { op: "group", id: "g", title: "G" });
+  assert.equal(same.sources[0].include, undefined);
+  assert.equal(same.sources[0].scopeNote, undefined);
+  assert.equal(apply(legacy, criterion("b", { refs: [{ source: "doc", anchor: "z" }] })).criteria[1].refs[0].anchor, "z");
+  const unchanged = { ...structuredClone(r), status: "Same" };
+  const legacyUnchanged = structuredClone(unchanged);
+  legacyUnchanged.sources[0].include = ["x"];
+  assert.equal(apply(legacyUnchanged, { op: "status", status: "Same" }).revision, unchanged.revision);
+});
+
+test("criteria ordered with after are pending until their prerequisites resolve", () => {
+  let r = apply(initial(), criterion("approve", { check: "manual" }));
+  r = apply(r, criterion("apply", { after: ["approve"] }));
+  r = apply(r, criterion("verify", { after: ["apply", "apply"] }));
+  assert.deepEqual(r.criteria[2].after, ["apply"]);
+  let s = summarize(r);
+  assert.equal(s.headline, "needs-user");
+  assert.deepEqual(s.pending.map(p => p.criterion), ["apply", "verify"]);
+  assert.deepEqual(s.pending[1].after, ["apply"]);
+  assert.deepEqual(s.pending[1].unblockedBy, [{ criterion: "approve", kind: "user", name: null }]);
+  const actors = view(r, { session: "s" }).nextActors;
+  assert.equal(actors.find(a => a.criterion === "verify").pending, true);
+  assert.deepEqual(actors.find(a => a.criterion === "approve").unblockedBy, []);
+  assert.throws(() => apply(r, criterion("approve", { check: "manual", after: ["verify"] }), "user"), /cycle: approve -> verify -> apply -> approve/);
+  assert.throws(() => apply(r, criterion("apply", { after: ["apply"] })), /another active criterion/);
+  assert.throws(() => apply(r, criterion("x", { after: ["missing"] })), /Unknown identifier/);
+  r = apply(r, verdict("approve", { userDecision: "go" }));
+  s = summarize(r);
+  assert.equal(s.headline, "needs-agent");
+  assert.deepEqual(s.pending.map(p => p.criterion), ["verify"]);
+  r = apply(r, criterion("other", { local: true }));
+  r = apply(r, criterion("verify", { after: ["apply", "other"] }));
+  r = apply(r, { op: "retire", id: "other" }, "user");
+  assert.deepEqual(r.criteria.find(c => c.id === "verify").after, ["apply"]);
+  r = apply(r, criterion("verify", { after: [] }));
+  assert.deepEqual(summarize(r).pending, []);
+});
+
+test("a record whose only agent work is pending waits on its prerequisites' actors", () => {
+  let r = apply(initial(), { op: "automatic", enabled: true }, "user");
+  r = apply(r, criterion("review", { next: { kind: "external", name: "Review team", unblock: "Review delivered." } }));
+  r = apply(r, criterion("merge", { after: ["review"] }));
+  assert.equal(summarize(r).headline, "waiting-on-others");
+  assert.equal(stopPolicy(r, start).kind, "allow");
+  r = apply(r, criterion("cycle-free", { after: ["merge", "review"] }));
+  assert.deepEqual(summarize(r).pending.find(p => p.criterion === "cycle-free").unblockedBy.map(x => x.criterion), ["review"]);
 });
 
 test("stop policy distinguishes external waits, status churn, and continuation limits", () => {
