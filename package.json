@@ -1,6 +1,6 @@
 {
   "name": "session-completion-state",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "private": true,
   "description": "Keep an AI session's goal explicit: what was asked, what must be true to be done, who acts next, and how the work ended.",
   "license": "Apache-2.0",
@@ -40,6 +40,7 @@
       "capabilities": [
         "sessions"
       ],
+      "sessionControl": {},
       "service": {
         "entry": "harness/openchamber/service/main.mjs",
         "runtime": "host",

@@ -440,7 +440,7 @@ record on `session.execution.succeeded` and, if work can continue, queues a synt
 follow-up to the same session. Delivery uses the idle message identity to prevent duplicates.
 When the user enables continuation in the panel while the session is idle, the adapter applies
 the same gate to a fresh chain at once and sends its follow-up as a new message: Copilot through
-the session's send API, OpenChamber through the OpenCode server's synthetic-message API. A
+the session's send API, OpenChamber through the host's session-control callback. A
 session that is still running continues at its next turn boundary instead.
 
 ## Checks
@@ -502,8 +502,11 @@ continuation setting. The session claims delivery once and uses its own posting 
 core makes no provider calls. A verified post link satisfies the criterion; an error leaves it
 open. The preview, approval and delivery state remain visible on the criterion.
 
-The OpenChamber Completion panel also offers session commands that queue a fixed prompt to the
-selected session. They do not change the completion record or authorize any draft delivery.
+The OpenChamber Completion panel also offers session commands that send a fixed prompt to the
+selected session. They do not change the completion record or authorize any draft delivery. The
+host callback requires the extension's session-control grant; its OpenCode connection remains
+read-only. Approval is recorded from the panel action and stays valid if the session wake-up
+fails. A retry of the wake-up cannot repeat the delivery claim.
 
 ## Runtime and storage
 

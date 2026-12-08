@@ -1,12 +1,13 @@
 // OpenChamber host service: serves single-session panel requests and local project overview reads.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createServiceHost } from "@openchamber/sdk";
+import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
 import { ownRecords } from "../.github/extensions/completion/overview.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
-import { continueSession, httpHost } from "../opencode/continuation.mjs";
+import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 
 const shortcuts = [
   { id: "status", label: "Status", text: "Are we done? Summarize what's verified, what's still open, and who acts next. Flag any completion criteria that no longer match the work." },
@@ -21,14 +22,10 @@ const sessionPattern = new RegExp(`^${sessionId}$`);
 const panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
 const overviewLimit = 500;
 
-export function createService({ token, upstream, store, fetch = globalThis.fetch }) {
+export function createService({ token, upstream, store, sessions, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
-  const opencode = httpHost(upstream, token, fetch);
-  function wake(sessionID, text, description, id) {
-    return opencode.session.synthetic({ sessionID, text, description, ...(id ? { id } : {}), delivery: "queue", resume: true },
-      { signal: AbortSignal.timeout(5000) });
-  }
+  const wakeups = new Map();
   async function approveDraft(session, command) {
     const state = api.read(session);
     const criterion = state.record?.criteria.find(item => item.id === command.id);
@@ -41,18 +38,24 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
       return state;
     }
     const key = JSON.stringify([session, criterion.id, criterion.revision]);
-    const id = `msg_${createHash("sha256").update(`completion-draft:${key}`).digest("hex")}`;
+    let wake = wakeups.get(key);
+    if (!wake) {
+      wake = sessions.send(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill. No further chat approval is needed.`)
+        .finally(() => wakeups.delete(key));
+      wakeups.set(key, wake);
+    }
     try {
-      await wake(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill.`, "Completion: approved draft", id);
+      await wake;
     } catch {
       throw new CompletionError("wake", "Approval was saved, but the session could not be notified. Use Resume send to notify it again.");
     }
     return api.read(session);
   }
   // Enabling continuation on an idle session starts the first follow-up instead of waiting for a turn.
-  function start(session) {
-    void continueSession({ store }, opencode, session, AbortSignal.timeout(10_000), { start: true }).catch(error =>
-      process.emitWarning("Completion could not start an OpenCode continuation: " + error.name));
+  async function start(session) {
+    if ((await sessions.status(session)).status !== "idle") return;
+    const result = stopPolicy(store.read(session), { count: 0, seen: [] });
+    if (result.kind === "block") await sessions.send(session, result.reason);
   }
   async function body(request, limit = 65536) {
     const chunks = [];
@@ -103,11 +106,17 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
           if (command.op === "approve-draft") return json(200, { ...await approveDraft(session, command), capabilities: CAPABILITIES });
           const shortcut = shortcuts.find(item => item.id === command.id);
           requireThat(shortcut, "Unknown session shortcut.");
-          await wake(session, shortcut.text, shortcut.label);
+          try {
+            await sessions.send(session, shortcut.text);
+          } catch {
+            throw new CompletionError("wake", `OpenChamber could not send ${shortcut.label}.`);
+          }
           return json(200, { ...api.read(session), capabilities: CAPABILITIES });
         }
         const result = api.update(session, command, "user");
-        if (command.op === "automatic" && command.enabled === true) start(session);
+        if (command.op === "automatic" && command.enabled === true && verified.time?.archived === undefined && verified.outcome === "succeeded") {
+          void start(session).catch(error => process.emitWarning("Completion could not start an OpenChamber continuation: " + error.name));
+        }
         return json(200, { ...result, capabilities: CAPABILITIES });
       }
       return json(200, { ...api.read(session), capabilities: CAPABILITIES });
@@ -123,5 +132,6 @@ if (process.env.OPENCHAMBER_SERVICE_TOKEN) {
   const upstream = process.env.OPENCHAMBER_OPENCODE_URL;
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   if (!upstream || !Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("OpenChamber service configuration is unavailable");
-  createService({ token, upstream, store: openStore(databasePath()) }).listen(port, "127.0.0.1");
+  const { sessions } = createServiceHost({ env: process.env });
+  createService({ token, upstream, store: openStore(databasePath()), sessions }).listen(port, "127.0.0.1");
 }

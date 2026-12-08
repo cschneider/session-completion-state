@@ -944,20 +944,20 @@ function stopPolicy(record, run2, limit = 4, now) {
 }
 
 // opencode/continuation.mjs
-async function continueSession(state, host, sessionID, signal, { start = false } = {}) {
+async function continueSession(state, host, sessionID, signal) {
   const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
   const messages = await host.session.context({ sessionID }, options);
   const idle = messages.at(-1);
   if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
   const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
   if (!input) return;
-  const seen = !start && input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
+  const seen = input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
   const run2 = { count: seen?.length ?? 0, seen: seen ?? [] };
   const session = await host.session.get({ sessionID }, options);
   if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
   const result = stopPolicy(state.store.read(sessionID), run2);
   if (result.kind !== "block") return;
-  const key = `completion:${start ? "start:" : ""}${sessionID}:${idle.id}`;
+  const key = `completion:${sessionID}:${idle.id}`;
   const id2 = `msg_${createHash("sha256").update(key).digest("hex")}`;
   await host.session.synthetic({
     sessionID,
@@ -983,7 +983,7 @@ var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active"
 var DELETED = "session.deleted";
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.12.0" : null;
+var VERSION = true ? "0.12.1" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {
