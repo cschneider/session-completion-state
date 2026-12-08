@@ -1,3 +1,7 @@
+import { view } from "./core.mjs";
+import { sourceChips } from "./overview.mjs";
+import { renderSourceChips } from "./source-chips.mjs";
+
 const $ = id => document.getElementById(id);
 // Copilot serves this page from a loopback server; OpenChamber installs a bridge to its host service.
 const key = location.hash.slice(1);
@@ -22,6 +26,7 @@ let requestVersion = 0;
 let sessionVersion = 0;
 let historyVersion = 0;
 let nextRowId = 0;
+let sourcesExpanded = false;
 const labels = {
   completed: "Completed", abandoned: "Abandoned", "not-ours": "Not ours", "needs-user": "Needs user",
   "needs-agent": "Needs agent", "waiting-on-others": "Waiting on others",
@@ -262,30 +267,19 @@ function labelLine(labels) {
   return node("small", labels.map(l => `${l.namespace}/${l.id}: ${l.value}`).join(" · "), "labels");
 }
 
-function appendRecordMetadata(container, labels, sources) {
+function appendRecordLabels(container, labels) {
+  if (!labels.length) return;
   const metadata = node("dl", "", "record-metadata");
-  if (labels.length) {
-    const chips = node("dd", "", "record-labels");
-    for (const { namespace, id, value } of labels) {
-      const chip = node("span", "", "record-label");
-      const name = id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
-      chip.title = `${namespace}/${id}`;
-      chip.append(node("small", name), node("span", value));
-      chips.append(chip);
-    }
-    metadata.append(node("dt", "Labels"), chips);
+  const chips = node("dd", "", "record-labels");
+  for (const { namespace, id, value } of labels) {
+    const chip = node("span", "", "record-label");
+    const name = id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
+    chip.title = `${namespace}/${id}`;
+    chip.append(node("small", name), node("span", value));
+    chips.append(chip);
   }
-  if (sources.length) {
-    const links = node("dd", "", "record-sources");
-    const kinds = { conversation: "Conversation", "work-item": "Work item", document: "Document" };
-    for (const source of sources) {
-      const line = node("div");
-      line.append(evidenceLink(source.url, source.ask), node("small", kinds[source.kind] ?? "Goal source"));
-      links.append(line);
-    }
-    metadata.append(node("dt", "Sources"), links);
-  }
-  if (metadata.childElementCount) container.append(metadata);
+  metadata.append(node("dt", "Labels"), chips);
+  container.append(metadata);
 }
 
 function rowFocus() {
@@ -396,7 +390,11 @@ function render() {
   if (summary.overdue?.length) $("overview").append(node("p", `${summary.overdue.length} overdue criterion(s).`, "wait"));
   if (record.guidance) $("overview").append(node("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
   const sources = record.sources.filter(source => !source.removed);
-  appendRecordMetadata($("overview"), record.labels ?? [], sources);
+  appendRecordLabels($("overview"), record.labels ?? []);
+  if (sources.length) $("overview").append(renderSourceChips(sourceChips(view(record)), {
+    openUrl: host.openUrl, onError: error => message($("error"), error), linkFallback: true,
+    expanded: sourcesExpanded, setExpanded: expanded => { sourcesExpanded = expanded; },
+  }));
   renderCriteria(record, summary, open);
   restoreRowFocus(focus);
   for (const source of sources) {
@@ -505,6 +503,7 @@ if (host.live) {
     sessionVersion++;
     historyVersion++;
     snapshot = undefined;
+    sourcesExpanded = false;
     actionError = "";
     edit = undefined;
     editDialog.close();

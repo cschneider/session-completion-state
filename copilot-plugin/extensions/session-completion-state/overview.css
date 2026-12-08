@@ -69,17 +69,7 @@ fieldset input { flex-shrink: 0; }
 }
 .record-title:hover { text-decoration: underline; }
 .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.record-metadata-title { min-width: 3.3rem; align-self: center; color: var(--muted); font-size: 11px; }
-.source-chip {
-  display: inline-flex; align-items: baseline; gap: 4px; min-width: 0;
-  padding: 1px 6px; border: 1px solid var(--border); text-align: start;
-}
-.source-chip-primary { border-color: var(--source-primary, var(--focus)); }
-.source-chip-tag { color: var(--muted); font-size: 11px; }
 .source-chip.label-chip { background: light-dark(#f3f5f7, #222a33); border-color: transparent; }
-.source-chip-met { color: var(--source-success, light-dark(#1a7f37, #56d364)); }
-button.source-chip:hover { border-color: var(--focus); }
 footer { justify-content: flex-end; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .badge { color: light-dark(#784900, #f2c46e); border: 1px solid var(--border); border-radius: 9px; padding: 0 5px; }
 @media (max-width: 820px) {

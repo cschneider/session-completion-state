@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
 import { recordWarnings, sessionApi, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { servePanel } from "../.github/extensions/completion/server.mjs";
@@ -33,9 +35,12 @@ test("an explicit session goal supersedes a legacy source ask without rewriting 
     update(1, criterion("next-export", { local: true }));
     const legacy = update(2, { op: "status", status: "Waiting for the next export" });
 
-    const panel = await readFile(new URL("../.github/extensions/completion/panel.js", import.meta.url), "utf8");
+    const { outputFiles: [panel] } = await build({
+      entryPoints: [fileURLToPath(new URL("../.github/extensions/completion/panel.js", import.meta.url))],
+      platform: "browser", format: "esm", bundle: true, write: false,
+    });
     const inertElement = { addEventListener() {}, querySelector: () => inertElement };
-    const displayGoal = runInNewContext(`${panel}\nsessionGoal`, {
+    const displayGoal = runInNewContext(`${panel.text}\nsessionGoal`, {
       location: { hash: "" }, document: { getElementById: () => inertElement },
       completionHost: { request: () => new Promise(() => {}) }, setInterval() {},
     });

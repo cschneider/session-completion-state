@@ -1650,7 +1650,7 @@
     }
     return { type: "other", name: host3 };
   }
-  function sourceChips(view, initiating, primaryInfo) {
+  function sourceChips(view, initiating = initiatingSource(view), primaryInfo = sourceInfo(initiating, view.labels)) {
     const added = (view.sources ?? []).filter((source) => !source.removed && source !== initiating);
     const ordered = initiating ? [initiating, ...added] : added;
     const chips = ordered.map((source) => {
@@ -1750,6 +1750,63 @@
     });
   }
 
+  // .github/extensions/completion/source-chips.mjs
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+  function sourceChip({ tag, name, url, ask, primary, met }, { openUrl, onError, linkFallback }) {
+    const source = URL.parse(url);
+    const valid = source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
+    const element = valid && openUrl ? "button" : valid && linkFallback ? "a" : "span";
+    const chip = node(element, "", "chip source-chip");
+    if (primary) chip.classList.add("source-chip-primary");
+    chip.title = [url, ask].filter(Boolean).join("\n");
+    chip.append(node("span", tag, "source-chip-tag"), node("span", name));
+    if (met) {
+      const check = node("span", "\u2713", "source-chip-met");
+      check.setAttribute("role", "img");
+      check.setAttribute("aria-label", "End state met");
+      chip.append(check);
+    }
+    if (element === "button") {
+      chip.type = "button";
+      chip.addEventListener("click", () => openUrl(source.href).catch((error) => onError(error.message)));
+    } else if (element === "a") {
+      chip.href = source.href;
+      chip.target = "_blank";
+      chip.rel = "noopener noreferrer";
+    }
+    return chip;
+  }
+  function renderSourceChips({ chips, overflow }, options) {
+    const row = node("div", "", "source-chips");
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "Sources");
+    row.append(node("span", "Sources", "record-metadata-title"), ...chips.map((chip) => sourceChip(chip, options)));
+    if (overflow.length) {
+      let expanded = options.expanded;
+      const extra = overflow.map((chip) => sourceChip(chip, options));
+      const toggle = node("button", "", "chip source-chip");
+      toggle.type = "button";
+      const update = () => {
+        toggle.textContent = expanded ? "Show fewer" : `+${overflow.length} more`;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        for (const chip of extra) chip.hidden = !expanded;
+      };
+      toggle.addEventListener("click", () => {
+        expanded = !expanded;
+        options.setExpanded(expanded);
+        update();
+      });
+      update();
+      row.append(toggle, ...extra);
+    }
+    return row;
+  }
+
   // .github/extensions/completion/overview-page.mjs
   var $ = (id) => document.getElementById(id);
   var collapsibleGroups = new Map(["resolved", "archived"].map((key) => [key, $(key).closest("details")]));
@@ -1761,7 +1818,7 @@
   var displayed = "";
   var host;
   var hash = "";
-  function node(tag, text, className) {
+  function node2(tag, text, className) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
     if (className) el.className = className;
@@ -1814,22 +1871,22 @@
     const focused = document.activeElement;
     let nextFocus;
     facetMenus = menus.map(({ key, label, groups }) => {
-      const dropdown = node("details", "", "facet");
-      const summary = node("summary", label);
-      const menu = node("div", "", "facet-options");
+      const dropdown = node2("details", "", "facet");
+      const summary = node2("summary", label);
+      const menu = node2("div", "", "facet-options");
       const options = [];
       for (const group of groups) {
-        const field = node("fieldset");
-        const legend = node("legend", key === "labels" ? group.key : label);
+        const field = node2("fieldset");
+        const legend = node2("legend", key === "labels" ? group.key : label);
         if (key !== "labels") legend.className = "visually-hidden";
         field.append(legend);
         for (const { value, count } of group.values) {
-          const option = node("label");
-          const input = node("input");
+          const option = node2("label");
+          const input = node2("input");
           input.type = "checkbox";
           options.push({ key: group.key, value, input });
           input.addEventListener("change", () => selectValue(group.key, value, input.checked));
-          option.append(input, node("span", `${facetValue(group.key, value)} (${count})`));
+          option.append(input, node2("span", `${facetValue(group.key, value)} (${count})`));
           field.append(option);
         }
         menu.append(field);
@@ -1863,7 +1920,7 @@
     const labels = { source: "Source", where: "Where", state: "State", repository: "Repository" };
     chips.replaceChildren(...active.map(({ key, value }) => {
       const text = `${labels[key] ?? key}: ${facetValue(key, value)}`;
-      const chip = node("button", `${text} \u2715`, "chip");
+      const chip = node2("button", `${text} \u2715`, "chip");
       chip.type = "button";
       chip.title = text;
       chip.setAttribute("aria-label", `Remove ${text} filter`);
@@ -1892,32 +1949,13 @@
       time.textContent = `${count} ${label}${label === "day" && count !== 1 ? "s" : ""} ago`;
     }
   }
-  function renderSourceChip({ tag, name, url, ask, primary, met }) {
-    const source = URL.parse(url);
-    const canOpen = host.openUrl && source && ["http:", "https:"].includes(source.protocol) && !source.username && !source.password;
-    const chip = node(canOpen ? "button" : "span", "", "chip source-chip");
-    if (primary) chip.classList.add("source-chip-primary");
-    chip.title = [url, ask].filter(Boolean).join("\n");
-    chip.append(node("span", tag, "source-chip-tag"), node("span", name));
-    if (met) {
-      const check = node("span", "\u2713", "source-chip-met");
-      check.setAttribute("role", "img");
-      check.setAttribute("aria-label", "End state met");
-      chip.append(check);
-    }
-    if (canOpen) {
-      chip.type = "button";
-      chip.addEventListener("click", () => host.openUrl(source.href).catch((error) => showError(error.message)));
-    }
-    return chip;
-  }
   function sessionIdControls(session) {
-    const controls = node("div", "", "session-id-controls");
-    const id = node("input", "", "session-id");
+    const controls = node2("div", "", "session-id-controls");
+    const id = node2("input", "", "session-id");
     id.value = session;
     id.readOnly = true;
     id.setAttribute("aria-label", "Session ID");
-    const copy = node("button", "Copy session ID", "chip");
+    const copy = node2("button", "Copy session ID", "chip");
     copy.type = "button";
     copy.addEventListener("click", async () => {
       id.focus();
@@ -1932,11 +1970,11 @@
     return controls;
   }
   function removeRecordControls(session) {
-    const controls = node("div", "", "session-id-controls");
-    const remove = node("button", "Remove record", "chip");
-    const prompt = node("span", "Remove this completion record and release its sources?");
-    const confirm = node("button", "Confirm removal", "chip");
-    const cancel = node("button", "Cancel", "chip");
+    const controls = node2("div", "", "session-id-controls");
+    const remove = node2("button", "Remove record", "chip");
+    const prompt = node2("span", "Remove this completion record and release its sources?");
+    const confirm = node2("button", "Confirm removal", "chip");
+    const cancel = node2("button", "Cancel", "chip");
     remove.type = confirm.type = cancel.type = "button";
     function confirmRemoval(show) {
       remove.hidden = show;
@@ -1966,14 +2004,14 @@
   }
   function renderRow(view) {
     const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
-    const entry = node("article", "", "record-row");
-    const tag = node("span", sourceName, "source-tag");
-    const text = node("div", "", "record-text");
+    const entry = node2("article", "", "record-row");
+    const tag = node2("span", sourceName, "source-tag");
+    const text = node2("div", "", "record-text");
     const canOpen = !view.sessionMissing && (host.canOpenSession?.(view) ?? true);
-    const heading = node("h3", canOpen ? "" : title);
+    const heading = node2("h3", canOpen ? "" : title);
     text.append(heading);
     if (canOpen) {
-      const open = node("button", title, "record-title");
+      const open = node2("button", title, "record-title");
       open.type = "button";
       open.title = title;
       open.addEventListener("click", async () => {
@@ -1989,54 +2027,38 @@
       text.append(sessionIdControls(session));
     }
     if (meta) {
-      const line = node("p", meta, "meta");
+      const line = node2("p", meta, "meta");
       line.title = meta;
       text.append(line);
     }
     if (view.labels?.length) {
-      const labels = node("div", "", "source-chips");
+      const labels = node2("div", "", "source-chips");
       labels.setAttribute("role", "group");
       labels.setAttribute("aria-label", "Labels");
-      labels.append(node("span", "Labels", "record-metadata-title"));
+      labels.append(node2("span", "Labels", "record-metadata-title"));
       for (const { namespace, id, value } of view.labels) {
-        const chip = node("span", "", "chip source-chip label-chip");
+        const chip = node2("span", "", "chip source-chip label-chip");
         const name = id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
         chip.title = `${namespace}/${id}`;
-        chip.append(node("span", name, "source-chip-tag"), node("span", value));
+        chip.append(node2("span", name, "source-chip-tag"), node2("span", value));
         labels.append(chip);
       }
       text.append(labels);
     }
     if (chips.length) {
-      const sources = node("div", "", "source-chips");
-      sources.setAttribute("role", "group");
-      sources.setAttribute("aria-label", "Sources");
-      sources.append(node("span", "Sources", "record-metadata-title"), ...chips.map(renderSourceChip));
-      if (overflow.length) {
-        const extra = overflow.map(renderSourceChip);
-        const toggle = node("button", "", "chip source-chip");
-        toggle.type = "button";
-        const update = () => {
-          const expanded = expandedSources.has(session);
-          toggle.textContent = expanded ? "Show fewer" : `+${overflow.length} more`;
-          toggle.setAttribute("aria-expanded", String(expanded));
-          for (const chip of extra) chip.hidden = !expanded;
-        };
-        toggle.addEventListener("click", () => {
-          if (!expandedSources.delete(session)) expandedSources.add(session);
-          update();
-        });
-        update();
-        sources.append(toggle, ...extra);
-      }
-      text.append(sources);
+      text.append(renderSourceChips({ chips, overflow }, {
+        openUrl: host.openUrl,
+        onError: showError,
+        expanded: expandedSources.has(session),
+        setExpanded: (expanded) => expanded ? expandedSources.add(session) : expandedSources.delete(session)
+      }));
     }
     if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
-    const footer = node("footer");
-    if (view.sessionMissing) footer.append(node("span", "Session missing", "badge"));
-    for (const badge of badges) footer.append(node("span", badge, "badge"));
+    const footer = node2("footer");
+    if (view.sessionMissing) footer.append(node2("span", "Session missing", "badge"));
+    for (const badge of badges) footer.append(node2("span", badge, "badge"));
     if (Number.isFinite(Date.parse(updatedAt))) {
-      const time = node("time");
+      const time = node2("time");
       time.dateTime = new Date(updatedAt).toISOString();
       time.title = new Date(updatedAt).toLocaleString();
       footer.append(time);
@@ -2056,7 +2078,7 @@
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
     for (const [key, views] of Object.entries(grouped)) {
-      $(key).replaceChildren(...views.length ? views.map(renderRow) : [node("p", "No records", "meta")]);
+      $(key).replaceChildren(...views.length ? views.map(renderRow) : [node2("p", "No records", "meta")]);
       const suffix = key === "resolved" && host.recentOnly ? " \xB7 last 7 days" : "";
       $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }

@@ -3,16 +3,19 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { CompletionError } from "./core.mjs";
 
+const chipCss = ["/source-chips.css", ["source-chips.css", "text/css; charset=utf-8"]];
+const moduleAssets = files => files.map(file => [`/${file}`, [file, "text/javascript; charset=utf-8"]]);
 const panelAssets = new Map([
   ["/", ["panel.html", "text/html; charset=utf-8"]],
   ["/panel.css", ["panel.css", "text/css; charset=utf-8"]],
-  ["/panel.js", ["panel.js", "text/javascript; charset=utf-8"]],
+  chipCss,
+  ...moduleAssets(["panel.js", "core.mjs", "overview.mjs", "source-chips.mjs"]),
 ]);
 const overviewAssets = new Map([
   ["/", ["overview.html", "text/html; charset=utf-8"]],
   ["/overview.css", ["overview.css", "text/css; charset=utf-8"]],
-  ...["copilot-overview.mjs", "overview-page.mjs", "overview.mjs", "session-id.mjs"].map(file =>
-    [`/${file}`, [file, "text/javascript; charset=utf-8"]]),
+  chipCss,
+  ...moduleAssets(["copilot-overview.mjs", "overview-page.mjs", "overview.mjs", "session-id.mjs", "source-chips.mjs"]),
 ]);
 
 async function body(req) {

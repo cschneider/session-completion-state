@@ -1,0 +1,12 @@
+.source-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.record-metadata-title { min-width: 3.3rem; align-self: center; color: var(--muted); font-size: 11px; }
+.chip.source-chip {
+  display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%;
+  padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text); font-size: 12px; text-align: start; text-decoration: none; overflow-wrap: anywhere;
+}
+.source-chip[hidden] { display: none; }
+.chip.source-chip-primary { border-color: var(--source-primary, var(--focus)); }
+.source-chip-tag { color: var(--muted); font-size: 11px; }
+.source-chip-met { color: var(--source-success, light-dark(#1a7f37, #56d364)); }
+button.source-chip:hover, a.source-chip:hover { border-color: var(--focus); }

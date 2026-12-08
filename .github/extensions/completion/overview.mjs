@@ -70,7 +70,7 @@ function sourceInfo(source, labels = []) {
   return { type: "other", name: host };
 }
 
-function sourceChips(view, initiating, primaryInfo) {
+export function sourceChips(view, initiating = initiatingSource(view), primaryInfo = sourceInfo(initiating, view.labels)) {
   const added = (view.sources ?? []).filter(source => !source.removed && source !== initiating);
   const ordered = initiating ? [initiating, ...added] : added;
   const chips = ordered.map(source => {
