@@ -495,6 +495,16 @@ A user decision made in the session counts like one made in the panel: the model
 `manual` verdict, including a waiver or a change to an earlier decision, with the user's exact
 words as `userDecision`, and the criterion is then protected as a user decision.
 
+A manual criterion can carry a proposed outbound message with its full text and destination.
+Approval is bound to that criterion revision. Clicking **Approve and send** in OpenChamber
+records the decision and queues a wake-up for the same session regardless of its automatic
+continuation setting. The session claims delivery once and uses its own posting tools; the
+core makes no provider calls. A verified post link satisfies the criterion; an error leaves it
+open. The preview, approval and delivery state remain visible on the criterion.
+
+The OpenChamber Completion panel also offers session commands that queue a fixed prompt to the
+selected session. They do not change the completion record or authorize any draft delivery.
+
 ## Runtime and storage
 
 - One SQLite store per user and machine, shared by every session and harness, so consumers read
