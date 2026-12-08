@@ -256,11 +256,25 @@ function renderRow(view) {
     line.title = meta;
     text.append(line);
   }
+  if (view.labels?.length) {
+    const labels = node("div", "", "source-chips");
+    labels.setAttribute("role", "group");
+    labels.setAttribute("aria-label", "Labels");
+    labels.append(node("span", "Labels", "record-metadata-title"));
+    for (const { namespace, id, value } of view.labels) {
+      const chip = node("span", "", "chip source-chip label-chip");
+      const name = id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
+      chip.title = `${namespace}/${id}`;
+      chip.append(node("span", name, "source-chip-tag"), node("span", value));
+      labels.append(chip);
+    }
+    text.append(labels);
+  }
   if (chips.length) {
     const sources = node("div", "", "source-chips");
     sources.setAttribute("role", "group");
     sources.setAttribute("aria-label", "Sources");
-    sources.append(...chips.map(renderSourceChip));
+    sources.append(node("span", "Sources", "record-metadata-title"), ...chips.map(renderSourceChip));
     if (overflow.length) {
       const extra = overflow.map(renderSourceChip);
       const toggle = node("button", "", "chip source-chip");

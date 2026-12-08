@@ -23,6 +23,14 @@ small, label { color: var(--muted); }
 .session-goal h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .session-goal p { margin: 0; }
 .session-goal .muted { color: var(--muted); }
+.record-metadata { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; margin: 10px 0 0; }
+.record-metadata dt { color: var(--muted); font-size: 12px; }
+.record-metadata dd { margin: 0; overflow-wrap: anywhere; }
+.record-labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.record-label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; max-width: 100%;
+  background: light-dark(#f3f5f7, #222a33); border-radius: 999px; padding: 1px 7px; font-size: 12px; }
+.record-sources { display: grid; gap: 4px; }
+.record-sources small { display: block; }
 details { margin: 8px 0; }
 summary { cursor: pointer; justify-content: flex-start; padding: 10px; font-weight: 600; }
 summary::before { content: "+"; color: var(--muted); }

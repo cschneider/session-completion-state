@@ -192,6 +192,10 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   const store = openStore(":memory:");
   t.after(() => store.close());
   fixture(store);
+  store.apply(copilot, 2, { op: "label", namespace: "session", id: "project-team", value: "Platform",
+    reason: "Fixture" }, "agent", now);
+  store.apply(copilot, 3, { op: "source", id: "runbook", kind: "document", url: "https://example.com/runbook",
+    ask: "Verify the result", reason: "Fixture" }, "agent", now);
   const opened = [];
   let openerAvailable = true;
   const overview = await serveOverview(overviewActions(store, url => {
@@ -226,6 +230,9 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   const frame = page.frameLocator("iframe");
   const row = frame.getByRole("button", { name: "Check the result" });
   await row.waitFor();
+  const existing = frame.locator("article").filter({ hasText: "Check the result" });
+  assert.equal(await existing.getByRole("group", { name: "Labels" }).getByText("Platform").isVisible(), true);
+  assert.equal(await existing.getByRole("group", { name: "Sources" }).getByText("example.com").isVisible(), true);
   assert.equal(await frame.getByLabel("Project").isVisible(), false);
   for (const text of ["Needs action · 1", "Waiting on others · 1", "Resolved · 1", "Archived with open work · 1"]) {
     assert.equal(await frame.getByText(text, { exact: true }).isVisible(), true);
@@ -245,7 +252,6 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   assert.deepEqual(opened, [`ghapp://sessions/${copilot}`]);
   openerAvailable = false;
   await row.click();
-  const existing = frame.locator("article").filter({ hasText: "Check the result" });
   await existing.getByRole("button", { name: "Copy session ID" }).waitFor();
   assert.equal(await existing.getByLabel("Session ID").inputValue(), copilot);
 

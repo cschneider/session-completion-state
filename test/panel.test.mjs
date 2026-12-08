@@ -15,7 +15,12 @@ async function chromeExecutable() {
 function panelHost() {
   const criterion = { id: "check", statement: "Verify the change", revision: 2, state: "open", group: null, refs: [],
     next: { kind: "user", since: "2026-01-01" } };
-  const record = { revision: 3, groups: [], sources: [], criteria: [criterion] };
+  const record = { revision: 3, groups: [], criteria: [criterion],
+    labels: [{ namespace: "session", id: "project-team", value: "Platform" }],
+    sources: [
+      { kind: "document", url: "https://example.com/runbook", ask: "Verify the result" },
+      { kind: "document", url: "https://example.com/old", ask: "Old runbook", removed: true },
+    ] };
   const outcomeKind = new URL(location.href).searchParams.get("outcome");
   if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
@@ -102,5 +107,17 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       await frame.getByText("An outcome was recorded").waitFor();
       assert.equal(await frame.getByRole("button", { name: "Reopen", exact: true }).count(), 0);
     }
+  });
+  await t.test("Record labels and active goal sources are visible before expanding source controls", async () => {
+    await page.goto("http://panel.test/");
+    const frame = page.frameLocator("iframe");
+    const overview = frame.locator("#overview");
+    const source = overview.getByRole("link", { name: "Verify the result" });
+    await source.waitFor();
+    assert.equal(await source.getAttribute("href"), "https://example.com/runbook");
+    assert.equal(await overview.getByText("Platform").isVisible(), true);
+    assert.equal(await overview.getByText("Document").isVisible(), true);
+    assert.equal(await frame.getByText("Old runbook").count(), 0);
+    assert.equal(await frame.locator("#sources").getAttribute("open"), null);
   });
 });
