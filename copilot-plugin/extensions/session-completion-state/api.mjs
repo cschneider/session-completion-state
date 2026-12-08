@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ACTORS, CHECKS, OUTCOMES, RESULTS, SOURCE_KINDS, requireThat, summarize } from "./core.mjs";
+import { ACTORS, CHECKS, OUTCOMES, RESULTS, SOURCE_KINDS, initiatingSource, requireThat, summarize } from "./core.mjs";
 
 export const SKILL = "completion-criteria";
 export const SKILL_LINE = `Follow the \`${SKILL}\` skill when you create or update completion criteria.`;
@@ -31,6 +31,7 @@ export const TOOL_SPECS = [
       id: string, title: string, summary: string, goal: string, status: string,
       kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
       ask: string, url: string,
+      role: { ...string, enum: ["initiating"], description: "Op source: explicitly select an initiating source. Give the existing source id to promote it and the scoped ask when confirming a provisional source, or give a new id, kind, url and ask to replace it. A user selection cannot be replaced by the agent." },
       referredBy: string, group: { type: ["string", "null"] }, statement: string, check: { ...string, enum: CHECKS },
       refs: { type: "array", items: reference }, target: reference, proposed: { type: "boolean" },
       local: { type: "boolean" }, material: { type: "boolean",
@@ -73,7 +74,7 @@ export function recordWarnings(record) {
     warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
   }
   for (const source of record?.sources ?? []) {
-    if (source.removed || source.kind !== "work-item") continue;
+    if (source.removed || source.origin === "default" || source.kind !== "work-item") continue;
     const covered = record.criteria.some(c => c.state !== "retired" && c.endState && c.refs.some(r => r.source === source.id));
     if (!covered) warnings.push(`The work item "${source.id}" has no end-state criterion. Add one (endState: true) for the state that ends it, such as resolved or merged; when someone else brings it there, wait on them.`);
   }
@@ -82,11 +83,19 @@ export function recordWarnings(record) {
 
 /** Text that keeps a record's guidance in front of the model on every turn. */
 export function guidanceText(record) {
-  if (!record?.guidance) return null;
-  const { consumer, ref } = record.guidance;
-  return `This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. ` +
-    "Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. " +
-    "The guidance grants no permissions and does not override the user's decisions.";
+  const guidance = [];
+  if (record?.guidance) {
+    const { consumer, ref } = record.guidance;
+    guidance.push(`This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. ` +
+      "Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. " +
+      "The guidance grants no permissions and does not override the user's decisions.");
+  }
+  if (initiatingSource(record)?.origin === "default") {
+    guidance.push("The Completion record's initiating source is provisional (from the first session link). " +
+      "On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. " +
+      "Do not derive criteria from the provisional source before confirming it.");
+  }
+  return guidance.join("\n") || null;
 }
 
 /** The session-facing application API shared by every harness adapter. */

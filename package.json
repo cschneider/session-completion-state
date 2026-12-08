@@ -41,6 +41,18 @@
         "sessions"
       ],
       "sessionControl": {},
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked",
+          "turn-started",
+          "session-created",
+          "session-archived",
+          "session-deleted"
+        ]
+      },
       "service": {
         "entry": "harness/openchamber/service/main.mjs",
         "runtime": "host",

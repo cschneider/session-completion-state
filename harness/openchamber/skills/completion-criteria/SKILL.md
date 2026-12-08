@@ -26,6 +26,13 @@ skill that does not mention the record does not make it optional.
    Write the source's `ask` as what this session takes on from it, with exclusions where they
    matter. Sources have no scope: an ask that is not this session's work gets no criterion, or its
    criterion is retired with a reason.
+   A mirrored session link is context. An initiating source with `origin: "default"` is
+   provisional. On your next turn, check the user's request and confirm the source with
+   `op: "source", role: "initiating"`, its existing `id` and the scoped `ask`. To replace it,
+   use the same operation with an existing source ID or a new `id`, `kind`, `url` and `ask`.
+   Do not derive criteria from a provisional source before confirming it. If the request is
+   local, use local criteria and leave unrelated links unconfirmed. Respect the user's
+   **Use as goal** selection in Completion; ask if it conflicts with the requested work.
 3. **Choose the check.** Use `check: "judgment"` when evidence available to the session can decide
    the criterion. Use `check: "manual"` only when the user must decide.
 4. **Record a verdict as soon as evidence establishes it** (`op: "verdict"`, `result: "met"`, the

@@ -1,6 +1,7 @@
 (() => {
   // .github/extensions/completion/core.mjs
   var RESULTS = ["met", "waived"];
+  var initiatingSource = (record) => record?.sources.find((s) => !s.removed && s.role === "initiating") ?? null;
   var active = (c) => c.state !== "retired";
   var unresolved = (c) => active(c) && (c.recheck || ["open", "blocked"].includes(c.state));
   var eligible = (criteria) => criteria.some(active) && !criteria.some(unresolved);
@@ -63,6 +64,17 @@
         if (endStates.get(source) !== "open") endStates.set(source, state);
       }
     }
+    const sources = record.sources.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      url: s.url,
+      identity: s.identity ?? null,
+      role: s.role,
+      origin: s.origin ?? null,
+      removed: s.removed,
+      ask: s.ask,
+      endState: endStates.get(s.id) ?? null
+    }));
     return {
       session,
       harness,
@@ -103,16 +115,9 @@
         complete: g.complete,
         unresolved: pending.filter((c) => c.group === g.id).map((c) => c.id)
       })),
-      sources: record.sources.map((s) => ({
-        id: s.id,
-        kind: s.kind,
-        url: s.url,
-        identity: s.identity ?? null,
-        role: s.role,
-        removed: s.removed,
-        ask: s.ask,
-        endState: endStates.get(s.id) ?? null
-      }))
+      sources,
+      links: record.links ?? [],
+      initiatingSource: initiatingSource({ sources })
     };
   }
 
@@ -121,7 +126,7 @@
   var chipTags = { jira: "Jira", slack: "Slack", "github-pr": "PR", "github-issue": "Issue", other: "Link" };
   var visibleChipLimit = 5;
   var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
-  function initiatingSource(view2) {
+  function initiatingSource2(view2) {
     return view2.sources?.find((item) => item.role === "initiating" && !item.removed);
   }
   function sourceInfo(source, labels2 = []) {
@@ -163,7 +168,7 @@
     }
     return { type: "other", name: host2 };
   }
-  function sourceChips(view2, initiating = initiatingSource(view2), primaryInfo = sourceInfo(initiating, view2.labels)) {
+  function sourceChips(view2, initiating = initiatingSource2(view2), primaryInfo = sourceInfo(initiating, view2.labels)) {
     const added = (view2.sources ?? []).filter((source) => !source.removed && source !== initiating);
     const ordered = initiating ? [initiating, ...added] : added;
     const chips = ordered.map((source) => {
@@ -643,12 +648,32 @@
     group.hidden = !shortcuts.length;
     group.querySelector(".row").replaceChildren(...shortcuts.map(({ id, label }) => button(label, (event) => runAction(event.currentTarget, { op: "shortcut", id }))));
   }
+  function renderSessionLinks(record) {
+    const section = $("session-links");
+    const links = snapshot.capabilities?.linkedGoals ? record?.links ?? [] : [];
+    const current = initiatingSource(record);
+    section.hidden = !links.length;
+    section.querySelector("ul").replaceChildren(...links.map((item) => {
+      const row = node2("li", "", "row");
+      row.append(evidenceLink(item.url, item.title || item.url));
+      const source = record.sources.find((s) => s.url === item.url);
+      if (source && source === current && current.origin === "user") row.append(node2("small", "Selected goal"));
+      else row.append(button("Use as goal", (event) => runAction(event.currentTarget, {
+        op: "use-linked-goal",
+        url: item.url,
+        expectedRevision: record.revision,
+        reason: "Selected this linked item as the goal in the panel."
+      })));
+      return row;
+    }));
+  }
   function render() {
     const { record, summary } = snapshot;
     $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
     $("automatic").disabled = false;
     $("automatic").checked = record?.automatic ?? false;
     renderQuickActions(snapshot.capabilities?.shortcuts);
+    renderSessionLinks(record);
     $("overview").replaceChildren();
     const focus = rowFocus();
     const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map((el) => el.dataset.criterion));
@@ -663,6 +688,7 @@
     const goal = sessionGoal(record);
     const goalBlock = node2("div", "", "session-goal");
     goalBlock.append(node2("h2", "Session goal"), node2("p", goal || "No session goal recorded.", goal ? "" : "muted"));
+    if (initiatingSource(record)?.origin === "default") goalBlock.append(node2("small", "from first link \xB7 awaiting confirmation"));
     $("overview").append(goalBlock);
     $("overview").append(
       node2("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
@@ -759,7 +785,7 @@
       if (version !== historyVersion) return;
       target.replaceChildren(...events.reverse().map((event) => node2(
         "p",
-        `${new Date(event.at).toLocaleString()} \xB7 ${event.actor} \xB7 ${event.operation}: ${event.reason}`
+        `${new Date(event.at).toLocaleString()} \xB7 ${event.initiatingSourceChange?.origin ?? event.actor} \xB7 ${event.operation}: ${event.reason}`
       )));
     } catch (error) {
       if (version === historyVersion) target.textContent = error.message;
@@ -841,6 +867,8 @@
       renderQuickActions();
       pendingOpen = null;
       $("sources").hidden = true;
+      $("session-links").hidden = true;
+      $("session-links").querySelector("ul").replaceChildren();
       $("sources").querySelector(".row").replaceChildren();
       $("history").open = false;
       $("history").querySelector("div").replaceChildren();

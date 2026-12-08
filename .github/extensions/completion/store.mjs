@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { initial, normalizeUrl, requireThat, summarize, transition, view } from "./core.mjs";
+import { initial, initiatingSource, normalizeUrl, requireThat, summarize, transition, view } from "./core.mjs";
 
 const SCHEMA = 2;
 const SESSION_STATES = ["active", "idle", "archived"];
@@ -89,11 +89,11 @@ export function openStore(path) {
       }
     }
   }
-  function commit(session, input, actor, now, beforeTransition) {
+  function commit(session, input, actor, now, beforeTransition, onChange) {
     requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
     const { record, changed } = transaction(() => {
       const previous = read(session) ?? initial();
-      beforeTransition(previous);
+      beforeTransition?.(previous);
       const record = transition(previous, input, actor, now);
       if (record.revision === previous.revision) return { record, changed: false };
       const body = JSON.stringify(record);
@@ -101,13 +101,27 @@ export function openStore(path) {
       db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record.revision, actor, input.op, input.reason.trim(), now, body);
       db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record.revision, now);
       index(session, record);
+      onChange?.();
       return { record, changed: true };
     });
     if (changed) notify(session, record.revision);
     return record;
   }
-  const history = session => db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision")
-    .all(session).map(({ body, ...event }) => ({ ...event, record: JSON.parse(body) }));
+  function history(session) {
+    let before = null;
+    return db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision")
+      .all(session).map(({ body, ...event }) => {
+        const record = JSON.parse(body);
+        const source = initiatingSource(record);
+        const after = source && { id: source.id, url: source.url, kind: source.kind, ask: source.ask,
+          identity: source.identity ?? null, origin: source.origin ?? null };
+        const change = JSON.stringify(before) !== JSON.stringify(after)
+          ? { initiatingSourceChange: { before, after, origin: event.actor === "host" ? "default" : event.actor } }
+          : {};
+        before = after;
+        return { ...event, ...change, record };
+      });
+  }
   return {
     read,
     history,
@@ -219,6 +233,16 @@ export function openStore(path) {
     apply(session, expected, input, actor, now = new Date().toISOString()) {
       return commit(session, input, actor, now, previous =>
         requireThat(expected === previous.revision, "Record changed. Reload it and retry.", "stale"));
+    },
+    /** Mirrors a host's complete link snapshot, without racing other writers for a revision. */
+    mirrorLinks(session, links, now = new Date().toISOString(), context) {
+      if (context) {
+        validateHarness(context.harness);
+        requireThat(SESSION_STATES.includes(context.state), "Invalid session state.");
+      }
+      return commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, undefined, () => {
+        if (context) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
+      });
     },
     /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
     seed(session, consumer, input, now = new Date().toISOString()) {

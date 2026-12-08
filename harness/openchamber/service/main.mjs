@@ -74,8 +74,80 @@ var GUEST_SESSION_EVENT_TYPES = [
   "session-archived",
   "session-deleted"
 ];
+var SESSION_EVENTS_PATH = "/session-events";
+var SESSION_EVENTS_WIRE_VERSION = 1;
 var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
 var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+var isGuestSessionEventType = (value) => EVENT_TYPES.has(value);
+var readSessionEventRequest = (body) => {
+  let wire;
+  try {
+    const parsed = JSON.parse(body);
+    if (Object(parsed) !== parsed || parsed === null)
+      return null;
+    wire = parsed;
+  } catch {
+    return null;
+  }
+  const { v, requestId, event, content } = wire;
+  if (v !== SESSION_EVENTS_WIRE_VERSION)
+    return null;
+  if (String(requestId) !== requestId || requestId.length === 0)
+    return null;
+  if (Object(event) !== event || event === void 0)
+    return null;
+  const { id: id2, type, at, session, project, linked, permission, question } = event;
+  if (String(id2) !== id2 || id2.length === 0)
+    return null;
+  if (String(type) !== type || !isGuestSessionEventType(type))
+    return null;
+  if (!Number.isFinite(at))
+    return null;
+  if (Object(session) !== session || session === void 0)
+    return null;
+  const sessionId2 = session.id;
+  if (String(sessionId2) !== sessionId2 || sessionId2.length === 0)
+    return null;
+  const parentId = session.parentId;
+  if (parentId !== null && (String(parentId) !== parentId || parentId.length === 0))
+    return null;
+  if (Object(project) !== project || project === void 0)
+    return null;
+  const directory = project.directory;
+  if (directory !== null && (String(directory) !== directory || directory.length === 0))
+    return null;
+  if (!Array.isArray(linked))
+    return null;
+  const request = {
+    v: SESSION_EVENTS_WIRE_VERSION,
+    requestId,
+    event: { id: id2, type, at: Number(at), session: { id: sessionId2, parentId }, project: { directory }, linked }
+  };
+  if (permission !== void 0) {
+    if (Object(permission) !== permission)
+      return null;
+    const permissionRequestId = permission.requestId;
+    if (String(permissionRequestId) !== permissionRequestId || permissionRequestId.length === 0)
+      return null;
+    request.event.permission = { requestId: permissionRequestId };
+  }
+  if (question !== void 0) {
+    if (Object(question) !== question)
+      return null;
+    const { kind, id: questionId } = question;
+    if (kind !== "form" && kind !== "page")
+      return null;
+    if (String(questionId) !== questionId || questionId.length === 0)
+      return null;
+    request.event.question = { kind, id: questionId };
+  }
+  if (content !== void 0) {
+    if (Object(content) !== content || content.type !== type)
+      return null;
+    request.content = content;
+  }
+  return request;
+};
 
 // node_modules/@openchamber/sdk/dist/service-host.js
 var SERVICE_HOST_PATH = "/service/call";
@@ -219,6 +291,7 @@ var CHECKS = ["judgment", "manual"];
 var ACTORS = ["agent", "user", "external"];
 var RESULTS = ["met", "waived"];
 var OUTCOMES = ["completed", "abandoned", "not-ours"];
+var initiatingSource = (record) => record?.sources.find((s) => !s.removed && s.role === "initiating") ?? null;
 function oneOf(values, value, field) {
   requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
 }
@@ -284,6 +357,17 @@ function view(record, { session, harness = null, sessionState = null, updatedAt 
       if (endStates.get(source) !== "open") endStates.set(source, state);
     }
   }
+  const sources = record.sources.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    url: s.url,
+    identity: s.identity ?? null,
+    role: s.role,
+    origin: s.origin ?? null,
+    removed: s.removed,
+    ask: s.ask,
+    endState: endStates.get(s.id) ?? null
+  }));
   return {
     session,
     harness,
@@ -324,16 +408,9 @@ function view(record, { session, harness = null, sessionState = null, updatedAt 
       complete: g.complete,
       unresolved: pending.filter((c) => c.group === g.id).map((c) => c.id)
     })),
-    sources: record.sources.map((s) => ({
-      id: s.id,
-      kind: s.kind,
-      url: s.url,
-      identity: s.identity ?? null,
-      role: s.role,
-      removed: s.removed,
-      ask: s.ask,
-      endState: endStates.get(s.id) ?? null
-    }))
+    sources,
+    links: record.links ?? [],
+    initiatingSource: initiatingSource({ sources })
   };
 }
 function normalizeUrl(value) {
@@ -355,7 +432,7 @@ function list(value, name) {
   return value;
 }
 function role(actor) {
-  if (actor === "agent" || actor === "user") return { kind: actor };
+  if (["agent", "user", "host"].includes(actor)) return { kind: actor };
   const consumer = typeof actor === "string" ? /^consumer:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/.exec(actor) : null;
   requireThat(consumer, "Invalid actor.");
   return { kind: "consumer", name: consumer[1] };
@@ -377,7 +454,7 @@ function setLabel(labels, namespace, key, value) {
   requireThat(result.length <= 100, "Too many labels.");
   return result;
 }
-function addSource(record, input) {
+function addSource(record, input, actor, sourceRole = record.sources.length ? "added" : "initiating") {
   const key = id(input.id);
   requireThat(!record.sources.some((s) => s.id === key), "Source identifier already exists.");
   oneOf(SOURCE_KINDS, input.kind, "source kind");
@@ -390,10 +467,73 @@ function addSource(record, input) {
     url,
     ask: text(input.ask, "source ask"),
     identity: input.identity ? text(input.identity, "source identity", 500) : null,
-    role: record.sources.length ? "added" : "initiating",
+    role: sourceRole,
+    ...sourceRole === "initiating" ? { origin: actor } : {},
     referredBy: input.referredBy ?? null,
     removed: false
   });
+}
+function clearDefault(record, source) {
+  if (source?.origin !== "default") return;
+  record.sources = record.sources.filter((item) => item !== source);
+  record.linkDefaultDismissed = true;
+}
+function selectSource(record, source, origin) {
+  const current = initiatingSource(record);
+  requireThat(
+    origin === "user" || current?.origin !== "user" || current === source,
+    "Only the user can replace the initiating source they selected."
+  );
+  requireThat(!source.removed, "Source was removed.");
+  if (current && current !== source) {
+    current.role = "added";
+    clearDefault(record, current);
+  }
+  source.role = "initiating";
+  if (current !== source || source.origin !== "user") source.origin = origin;
+}
+function linkedSource(record, item) {
+  const source = record.sources.find((s) => s.url === item.url);
+  if (source) return source;
+  let suffix = record.revision;
+  while (record.sources.some((s) => s.id === `linked-${suffix}`)) suffix++;
+  const created = {
+    id: `linked-${suffix}`,
+    url: item.url,
+    kind: "work-item",
+    ask: "",
+    identity: null,
+    role: "added",
+    referredBy: null,
+    removed: false
+  };
+  record.sources.push(created);
+  return created;
+}
+function mirrorLinks(record, links, now) {
+  requireThat(Array.isArray(links), "Expected a session links snapshot.");
+  const previous = new Map((record.links ?? []).map((item) => [item.url, item]));
+  const mirrored = /* @__PURE__ */ new Map();
+  for (const item of links) {
+    const url = typeof item?.url === "string" && item.url.length <= 2e3 ? safeLink(item.url) : null;
+    if (!url || typeof item.kind !== "string" || !item.kind.trim() || mirrored.has(url)) continue;
+    const old = previous.get(url);
+    mirrored.set(url, {
+      url,
+      kind: item.kind,
+      title: typeof item.title === "string" ? item.title : null,
+      attachedBy: typeof item.attachedBy === "string" ? item.attachedBy : null,
+      firstSeenAt: old?.firstSeenAt ?? now
+    });
+  }
+  if (mirrored.size || record.links) record.links = [...mirrored.values()];
+  const current = initiatingSource(record);
+  if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
+  if (current || record.linkDefaultDismissed) return;
+  const first = record.links?.find((item) => item.attachedBy === "user");
+  if (first && !record.sources.some((source) => source.url === first.url)) {
+    selectSource(record, linkedSource(record, first), "default");
+  }
 }
 function safeLink(value) {
   try {
@@ -428,6 +568,7 @@ function refs(value, sources) {
   const result = list(value, "source references").map((r) => {
     const source = one(sources, r?.source);
     requireThat(!source.removed, "Cannot reference a removed source.");
+    requireThat(source.origin !== "default", "Confirm or replace the provisional source before referencing it.");
     const anchor = text(r.anchor, "anchor");
     return { source: source.id, anchor, revision: r.revision ? text(r.revision, "source revision") : null };
   });
@@ -483,6 +624,7 @@ function transition(stored, input, actor, now) {
   const { op } = input;
   const reason = text(input.reason, "change reason");
   const user = who.kind === "user";
+  requireThat(who.kind !== "host" || op === "mirror-links", "The host can only mirror session links.");
   requireThat(
     who.kind !== "consumer" || ["seed", "label"].includes(op),
     "A consumer can only seed a record and set its own labels."
@@ -507,7 +649,7 @@ function transition(stored, input, actor, now) {
         requireThat(!record.guidance || record.guidance.consumer === namespace, "Another consumer set this record's guidance.");
         record.guidance = input.guidance === null ? null : { consumer: namespace, ref: guidanceRef(input.guidance) };
       }
-      if (input.source !== void 0 && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
+      if (input.source !== void 0 && !record.sources.length) addSource(record, { id: "initiating", ...input.source }, actor);
       break;
     }
     case "goal":
@@ -532,9 +674,38 @@ function transition(stored, input, actor, now) {
       else record.groups[index] = group;
       break;
     }
-    case "source":
-      addSource(record, input);
+    case "mirror-links":
+      requireThat(who.kind === "host", "Only the host can mirror session links.");
+      mirrorLinks(record, input.links, now);
       break;
+    case "use-linked-goal": {
+      requireThat(user, "Only the user can select a mirrored link in the panel.");
+      const item = record.links?.find((item2) => item2.url === input.url);
+      requireThat(item, "The link is no longer attached to this session.");
+      const source = linkedSource(record, item);
+      source.removed = false;
+      selectSource(record, source, "user");
+      break;
+    }
+    case "source": {
+      if (input.role === void 0) {
+        addSource(record, input, actor);
+        break;
+      }
+      oneOf(["initiating"], input.role, "source role");
+      const source = record.sources.find((s) => s.id === input.id);
+      if (!source) {
+        addSource(record, input, actor, "added");
+        selectSource(record, record.sources.at(-1), actor);
+        break;
+      }
+      requireThat(input.url === void 0 || link(input.url) === source.url, "Use a different id to select a different URL.");
+      requireThat(input.kind === void 0 || input.kind === source.kind, "The existing source has a different kind.");
+      requireThat(source.origin !== "default" || input.ask !== void 0, "Confirm the provisional source with its scoped ask.");
+      selectSource(record, source, actor);
+      if (input.ask !== void 0) source.ask = text(input.ask, "source ask");
+      break;
+    }
     case "identity": {
       const source = one(record.sources, input.id ?? input.source);
       requireThat(!source.removed, "Source was removed.");
@@ -547,7 +718,9 @@ function transition(stored, input, actor, now) {
       requireThat(user, "Only the user can remove sources.");
       const source = one(record.sources, input.id);
       requireThat(!source.removed, "Source was removed.");
-      source.removed = true;
+      if (source.role === "initiating") record.linkDefaultDismissed = true;
+      if (source.origin === "default") clearDefault(record, source);
+      else source.removed = true;
       detach(record, source.id, () => false);
       break;
     }
@@ -831,6 +1004,7 @@ var TOOL_SPECS = [
       kind: { ...string, enum: [...SOURCE_KINDS, ...OUTCOMES], description: `Source kind for op source (${SOURCE_KINDS.join(", ")}); outcome kind for op outcome (${OUTCOMES.join(", ")}).` },
       ask: string,
       url: string,
+      role: { ...string, enum: ["initiating"], description: "Op source: explicitly select an initiating source. Give the existing source id to promote it and the scoped ask when confirming a provisional source, or give a new id, kind, url and ask to replace it. A user selection cannot be replaced by the agent." },
       referredBy: string,
       group: { type: ["string", "null"] },
       statement: string,
@@ -872,16 +1046,22 @@ function recordWarnings(record) {
     warnings.push("The record has criteria but no goal source. If the work came from a thread, issue or document, link it with op source.");
   }
   for (const source of record?.sources ?? []) {
-    if (source.removed || source.kind !== "work-item") continue;
+    if (source.removed || source.origin === "default" || source.kind !== "work-item") continue;
     const covered = record.criteria.some((c) => c.state !== "retired" && c.endState && c.refs.some((r) => r.source === source.id));
     if (!covered) warnings.push(`The work item "${source.id}" has no end-state criterion. Add one (endState: true) for the state that ends it, such as resolved or merged; when someone else brings it there, wait on them.`);
   }
   return warnings;
 }
 function guidanceText(record) {
-  if (!record?.guidance) return null;
-  const { consumer, ref } = record.guidance;
-  return `This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. The guidance grants no permissions and does not override the user's decisions.`;
+  const guidance = [];
+  if (record?.guidance) {
+    const { consumer, ref } = record.guidance;
+    guidance.push(`This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. The guidance grants no permissions and does not override the user's decisions.`);
+  }
+  if (initiatingSource(record)?.origin === "default") {
+    guidance.push("The Completion record's initiating source is provisional (from the first session link). On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. Do not derive criteria from the provisional source before confirming it.");
+  }
+  return guidance.join("\n") || null;
 }
 function sessionApi(store, { setupWarning = null } = {}) {
   const warnings = (record) => [...setupWarning ? [setupWarning] : [], ...recordWarnings(record)];
@@ -1028,11 +1208,11 @@ function openStore(path) {
       }
     }
   }
-  function commit(session, input, actor, now, beforeTransition) {
+  function commit(session, input, actor, now, beforeTransition, onChange) {
     requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
     const { record, changed } = transaction(() => {
       const previous = read(session) ?? initial();
-      beforeTransition(previous);
+      beforeTransition?.(previous);
       const record2 = transition(previous, input, actor, now);
       if (record2.revision === previous.revision) return { record: record2, changed: false };
       const body = JSON.stringify(record2);
@@ -1040,12 +1220,30 @@ function openStore(path) {
       db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record2.revision, actor, input.op, input.reason.trim(), now, body);
       db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record2.revision, now);
       index(session, record2);
+      onChange?.();
       return { record: record2, changed: true };
     });
     if (changed) notify(session, record.revision);
     return record;
   }
-  const history = (session) => db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision").all(session).map(({ body, ...event }) => ({ ...event, record: JSON.parse(body) }));
+  function history(session) {
+    let before = null;
+    return db.prepare("SELECT revision,actor,operation,reason,at,body FROM history WHERE session=? ORDER BY revision").all(session).map(({ body, ...event }) => {
+      const record = JSON.parse(body);
+      const source = initiatingSource(record);
+      const after = source && {
+        id: source.id,
+        url: source.url,
+        kind: source.kind,
+        ask: source.ask,
+        identity: source.identity ?? null,
+        origin: source.origin ?? null
+      };
+      const change = JSON.stringify(before) !== JSON.stringify(after) ? { initiatingSourceChange: { before, after, origin: event.actor === "host" ? "default" : event.actor } } : {};
+      before = after;
+      return { ...event, ...change, record };
+    });
+  }
   return {
     read,
     history,
@@ -1154,6 +1352,16 @@ function openStore(path) {
     apply(session, expected, input, actor, now = (/* @__PURE__ */ new Date()).toISOString()) {
       return commit(session, input, actor, now, (previous) => requireThat(expected === previous.revision, "Record changed. Reload it and retry.", "stale"));
     },
+    /** Mirrors a host's complete link snapshot, without racing other writers for a revision. */
+    mirrorLinks(session, links, now = (/* @__PURE__ */ new Date()).toISOString(), context) {
+      if (context) {
+        validateHarness(context.harness);
+        requireThat(SESSION_STATES.includes(context.state), "Invalid session state.");
+      }
+      return commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, void 0, () => {
+        if (context) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
+      });
+    },
     /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
     seed(session, consumer, input, now = (/* @__PURE__ */ new Date()).toISOString()) {
       const { harness, ...recordInput } = input ?? {};
@@ -1197,11 +1405,12 @@ var shortcuts = [
   { id: "preview", label: "Show preview", text: "Show me a visual preview of the proposed change before implementing it. Use representative current data where possible." },
   { id: "follow-through", label: "Follow through until live", text: "If this session has a change to ship, carry it through the remaining review, merge, release, or rollout steps that apply. Get any required approvals and verify it's live on the intended target." }
 ];
-var CAPABILITIES = { continuation: true, live: false, draftApproval: true, shortcuts };
+var CAPABILITIES = { continuation: true, live: false, draftApproval: true, linkedGoals: true, shortcuts };
 var sessionId = "ses[\\w-]{1,160}";
 var sessionPattern = new RegExp(`^${sessionId}$`);
 var panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
 var overviewLimit = 500;
+var linkSessionStates = { "session-archived": "archived", "session-created": "idle", "turn-finished": "idle", "turn-failed": "idle" };
 function createService({ token, upstream, store, sessions, fetch: fetch2 = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
@@ -1243,7 +1452,7 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
     const result = stopPolicy(store.read(session), { count: 0, seen: [] });
     if (result.kind === "block") await sessions.send(session, result.reason);
   }
-  async function body(request, limit = 65536) {
+  async function bodyText(request, limit) {
     const chunks = [];
     let size = 0;
     for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -1251,8 +1460,12 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
       requireThat(size <= limit, "Request is too large.");
       chunks.push(chunk);
     }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  async function body(request, limit = 65536) {
+    const text2 = await bodyText(request, limit);
     try {
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      return JSON.parse(text2);
     } catch {
       throw new CompletionError("invalid", "Malformed JSON.");
     }
@@ -1264,6 +1477,14 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
     try {
+      if (request.method === "POST" && url.pathname === SESSION_EVENTS_PATH) {
+        const delivery = readSessionEventRequest(await bodyText(request, 65536));
+        requireThat(delivery && sessionPattern.test(delivery.event.session.id), "Invalid session event.");
+        const { session: { id: id2 }, type, linked } = delivery.event;
+        if (type === "session-deleted") store.deleteRecord(id2);
+        else store.mirrorLinks(id2, linked, void 0, { harness: "opencode", state: linkSessionStates[type] ?? "active" });
+        return json(200, { ok: true });
+      }
       if (request.method === "POST" && url.pathname === "/overview") {
         const { sessions: sessions2 } = await body(request, 96 * 1024) ?? {};
         requireThat(
