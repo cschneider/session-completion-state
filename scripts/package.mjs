@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { parseManifest } from "@openchamber/sdk/schemas";
+import { GUEST_SESSION_EVENT_TYPES } from "@openchamber/sdk";
 
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
 const { version, license, description } = pkg;
@@ -72,6 +73,7 @@ const manifest = {
       page: { entry: "overview/index.html", title: "Completion overview", mobile: true },
       capabilities: ["sessions"],
       sessionControl: {},
+      sessionEvents: { events: [...GUEST_SESSION_EVENT_TYPES] },
       service: { entry: "service/main.mjs", runtime: "host", provides: ["opencode"] },
     },
   },

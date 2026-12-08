@@ -27,7 +27,12 @@ function panelHost() {
   const outcomeKind = params.get("outcome");
   const withDraft = params.has("draft");
   const withPending = params.has("pending");
+  const withLinks = params.has("links");
   const summary = { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] };
+  if (withLinks) {
+    record.sources[0].origin = "default";
+    record.links = [{ url: record.sources[0].url, title: "Runbook", kind: "issue" }];
+  }
   if (withPending) {
     record.criteria.push({ id: "apply", statement: "Apply the change", revision: 1, state: "open", group: null, refs: [],
       after: ["check"], next: { kind: "agent", since: "2026-01-01" } });
@@ -45,6 +50,10 @@ function panelHost() {
         writes.push(command);
         record.revision++;
         criterion.draft = { ...criterion.draft, state: "posted", url: "https://example.com/issues/3#comment-5" };
+      } else if (command?.op === "use-linked-goal") {
+        writes.push(command);
+        record.revision++;
+        record.sources[0].origin = "user";
       } else if (command) {
         writes.push(command);
         record.revision++;
@@ -52,7 +61,7 @@ function panelHost() {
         criterion.verdict = { actor: "user", evidence: command.evidence };
       }
       return { record: structuredClone(record), summary: structuredClone(summary),
-        capabilities: withDraft ? { draftApproval: true, shortcuts: [{ id: "status", label: "Status" }] } : {} };
+        capabilities: { linkedGoals: withLinks, ...(withDraft ? { draftApproval: true, shortcuts: [{ id: "status", label: "Status" }] } : {}) } };
     },
   };
 }
@@ -130,6 +139,18 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       await frame.getByText("An outcome was recorded").waitFor();
       assert.equal(await frame.getByRole("button", { name: "Reopen", exact: true }).count(), 0);
     }
+  });
+  await t.test("A provisional link can be selected as the goal", async () => {
+    await page.goto("http://panel.test/?links");
+    const frame = page.frameLocator("iframe");
+    const provisional = frame.getByText("from first link (issue) · awaiting confirmation");
+    await provisional.waitFor();
+    const links = frame.getByRole("group", { name: "Session links" });
+    await links.getByRole("button", { name: "Use as goal" }).click();
+    await links.getByText("Selected goal").waitFor();
+    assert.equal(await provisional.count(), 0);
+    assert.deepEqual(await frame.locator("body").evaluate(() => writes.map(({ op, url, expectedRevision }) =>
+      ({ op, url, expectedRevision }))), [{ op: "use-linked-goal", url: "https://example.com/runbook", expectedRevision: 3 }]);
   });
   await t.test("Session shortcuts and draft approvals send without opening the edit dialog", async () => {
     await page.goto("http://panel.test/?draft");

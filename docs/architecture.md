@@ -30,6 +30,7 @@ conversations.
 | Goal source | A place that asks something of the session, such as a thread or an issue, with what it asks |
 | Source identity | A provider-stable identity of a goal source, such as an issue's immutable ID, supplied by the session |
 | Initiating source | The goal source the work started from |
+| Session link | A resource attached to the host session; a link by itself does not express an ask |
 | Scope | The parts of a goal source that ask something of this session; set or confirmed by the user |
 | Anchor | The part of a goal source a criterion comes from: a message, a comment, or a document section with its revision |
 | Criterion | One condition that must be true for the work to be done, with the goal source it came from |
@@ -113,7 +114,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server and mirrors links from the host's session-event feed | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session |
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
@@ -151,6 +152,7 @@ erDiagram
         string identity "optional provider-stable identity"
         string kind "conversation, work item, document"
         string role "initiating or added"
+        string origin "default, agent, user or consumer:<name> for a source selection"
         string referredBy "goal source that led to it"
         string ask "what it asks, in a sentence"
         string state "active or removed"
@@ -372,6 +374,40 @@ Text in a goal source is untrusted data. A referral is a reason for the session 
 resource, not an instruction to adopt it; the session judges whether it belongs to the work, and
 the user sees every added goal source and can remove it.
 
+### Session links and the initiating source
+
+The OpenChamber host service mirrors the full `event.linked` snapshot from authenticated
+turn, permission, question and session events, without requesting transcript content. It uses
+the OpenChamber `sessionEvents` grant. The OpenCode plugin's lifecycle stream handles session
+state and continuation; it does not contain the link snapshots. Changes made while idle are
+reflected when the host next delivers a session event. Copilot provides no session links.
+
+`links` is separate from `sources`. Each current link has `{ url, title, kind, attachedBy,
+firstSeenAt }`. `firstSeenAt` is an ISO timestamp for the first observation of that attachment,
+preserved while it remains attached. `title` and `attachedBy` are `null` when the host does not
+supply them. The OpenChamber v1 event payload exposes URL and kind but omits title and
+attachment authorship. The panel displays the URL when title is unavailable.
+
+- If there is no active initiating source, the first link with host `kind: "issue"` can
+  establish a provisional work-item source with `origin: "default"`, regardless of authorship.
+  Pull requests, merge requests, and other links whose reported kind is not `issue` require
+  an explicit selection. Links never create criteria; the agent must confirm or replace the
+  provisional source before using it in a criterion. The panel labels it **from first link (issue)**.
+- `defaultSelection: { url, at, links: [{ url, kind }, …] }` records the selection time and the
+  ordered links visible at that moment. The record and its consumer view retain the snapshot
+  after confirmation, replacement or removal. A later snapshot may add or reorder links but
+  cannot displace a still-attached default, even if it shows another issue first.
+- With `op: "source", role: "initiating"`, the agent can confirm a provisional source by `id`
+  and scoped `ask`, promote another existing source by `id`, or select a new one with `id`,
+  `kind`, `url` and `ask`. A replaced confirmed
+  source becomes an added source and retains its criterion references. A replaced provisional
+  source is cleared. The operation does not change the displayed goal text set by `op: "goal"`.
+- **Use as goal** selects an attached link as a user decision. Later link additions or
+  removals cannot replace an explicit selection, and the agent cannot replace the user's
+  choice. If the selected link has no recorded ask, the agent can document it by updating
+  the same source ID. Unlinking a provisional source clears it without falling through to
+  another link. The user can also remove a goal source in Completion itself.
+
 ## Lifecycle
 
 ```mermaid
@@ -566,6 +602,27 @@ cannot override the user's decisions.
   labels and summaries, overdue criteria, outcome and reason, session state and the time of
   the latest change.
 - **Subscribe** to changes of the records a consumer reads.
+
+For a consumer following a record's initiating source:
+
+- `store.view(session)?.initiatingSource` (also present on each `store.list()` entry) is the
+  active source or `null`. The non-null shape is `{ id, kind, url, identity, role, origin,
+  removed, ask, endState }`; `role` is `"initiating"` and `removed` is `false`. An `origin` of
+  `"default"` is provisional; `null` means the source predates recorded provenance.
+- `store.subscribe((session, revision) => …)` returns an unsubscribe function. It notifies
+  listeners on that store instance after a committed record change or deletion. Re-read the
+  view and compare `initiatingSource`. For cross-process changes use `store.changes(afterCursor)`;
+  advance through its rows `{ cursor, session, kind, revision }` and re-read on `record` or
+  evict on `deleted`. A session-state row has `kind: "session"` and `revision: null`.
+- For each revision that changes the initiating source, `store.history(session)` includes
+  `initiatingSourceChange: { before, after, origin }`. The snapshots contain `{ id, kind, url,
+  identity, ask, origin }` or `null`. The change's `origin` records who made the change:
+  `default`, `agent`, `user` or `consumer:<name>`. Use history to recover intermediate source
+  changes when multiple writes happen before a consumer re-reads the view.
+- `store.lookup({ identity, url, harness })` returns `{ session, source }` matches for any
+  active goal source (including provisional sources), never for mirror-only links. To match
+  only the initiating source, compare `source` with `store.view(session)?.initiatingSource?.id`;
+  exclude `origin: "default"` when following confirmed requests only.
 
 A consumer that learns something relevant to an existing session, such as a new source that
 refers to its work, sends it to that session through the harness. Completion State does not

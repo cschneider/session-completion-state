@@ -1,5 +1,5 @@
 // OpenChamber host service: serves single-session panel requests and local project overview reads.
-import { createServiceHost } from "@openchamber/sdk";
+import { createServiceHost, readSessionEventRequest, SESSION_EVENTS_PATH } from "@openchamber/sdk";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
@@ -16,11 +16,12 @@ const shortcuts = [
   { id: "preview", label: "Show preview", text: "Show me a visual preview of the proposed change before implementing it. Use representative current data where possible." },
   { id: "follow-through", label: "Follow through until live", text: "If this session has a change to ship, carry it through the remaining review, merge, release, or rollout steps that apply. Get any required approvals and verify it's live on the intended target." },
 ];
-export const CAPABILITIES = { continuation: true, live: false, draftApproval: true, shortcuts };
+export const CAPABILITIES = { continuation: true, live: false, draftApproval: true, linkedGoals: true, shortcuts };
 const sessionId = "ses[\\w-]{1,160}";
 const sessionPattern = new RegExp(`^${sessionId}$`);
 const panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
 const overviewLimit = 500;
+const linkSessionStates = { "session-archived": "archived", "session-created": "idle", "turn-finished": "idle", "turn-failed": "idle" };
 
 export function createService({ token, upstream, store, sessions, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
@@ -57,7 +58,7 @@ export function createService({ token, upstream, store, sessions, fetch = global
     const result = stopPolicy(store.read(session), { count: 0, seen: [] });
     if (result.kind === "block") await sessions.send(session, result.reason);
   }
-  async function body(request, limit = 65536) {
+  async function bodyText(request, limit) {
     const chunks = [];
     let size = 0;
     for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -65,8 +66,12 @@ export function createService({ token, upstream, store, sessions, fetch = global
       requireThat(size <= limit, "Request is too large.");
       chunks.push(chunk);
     }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  async function body(request, limit = 65536) {
+    const text = await bodyText(request, limit);
     try {
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      return JSON.parse(text);
     } catch {
       throw new CompletionError("invalid", "Malformed JSON.");
     }
@@ -79,6 +84,15 @@ export function createService({ token, upstream, store, sessions, fetch = global
     const url = new URL(request.url ?? "/", "http://localhost");
     if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
     try {
+      if (request.method === "POST" && url.pathname === SESSION_EVENTS_PATH) {
+        const delivery = readSessionEventRequest(await bodyText(request, 65536));
+        requireThat(delivery && sessionPattern.test(delivery.event.session.id), "Invalid session event.");
+        const { session: { id }, type, linked } = delivery.event;
+        // The OpenCode plugin retains its lifecycle handling for hosts without this feed.
+        if (type === "session-deleted") store.deleteRecord(id);
+        else store.mirrorLinks(id, linked, undefined, { harness: "opencode", state: linkSessionStates[type] ?? "active" });
+        return json(200, { ok: true });
+      }
       if (request.method === "POST" && url.pathname === "/overview") {
         // Allow 500 maximum-length IDs plus JSON framing, while bounding the request body.
         const { sessions } = await body(request, 96 * 1024) ?? {};

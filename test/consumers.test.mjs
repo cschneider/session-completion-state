@@ -20,6 +20,100 @@ const later = "2026-02-01T00:00:00Z";
 const apply = (r, input, actor = "agent", at = now) => transition(r, { reason: "Synthetic evidence", ...input }, actor, at);
 const source = { kind: "work-item", url: "https://example.test/issue/1", ask: "Fix the issue", identity: "tracker:1001" };
 
+test("the first issue link defaults provisionally and later snapshots cannot change that selection", () => {
+  const store = openStore(":memory:");
+  try {
+    const first = { url: "https://example.test/changes/1", kind: "change" };
+    const second = { url: "https://example.test/issue/2", kind: "issue" };
+    const third = { url: "https://example.test/issue/3", kind: "issue" };
+    const earlier = { url: source.url, kind: "issue" };
+    assert.equal(store.mirrorLinks("session", [], now).revision, 0);
+    assert.equal(store.read("session"), null);
+    const mirror = store.mirrorLinks("session", [first, first, { ...first, url: "javascript:alert(1)" }], now);
+    assert.deepEqual(store.view("session").links, [{ ...first, title: null, attachedBy: null, firstSeenAt: now }]);
+    assert.equal(store.view("session").initiatingSource, null);
+    assert.deepEqual(store.lookup({ url: first.url }), []);
+    assert.equal(store.mirrorLinks("session", [first], later).revision, mirror.revision);
+
+    const updates = [];
+    const unsubscribe = store.subscribe((session, revision) => updates.push([session, revision]));
+    const candidate = store.mirrorLinks("session", [first, second, third], later);
+    const selected = store.view("session").initiatingSource;
+    assert.equal(selected.url, second.url);
+    assert.equal(selected.origin, "default");
+    assert.deepEqual(candidate.criteria, []);
+    const selection = { url: second.url, at: later, links: [first, second, third] };
+    assert.deepEqual(store.view("session").defaultSelection, selection);
+    assert.deepEqual(store.history("session").at(-1).record.defaultSelection, selection);
+    const api = sessionApi(store);
+    assert.match(api.read("session").guidance, /Do not derive criteria/);
+    assert.deepEqual(api.read("session").warnings, []);
+    const update = (op, input) => api.update("session", { op, ...input, reason: "Test", expectedRevision: candidate.revision }, "agent");
+    assert.throws(() => update("criterion", { id: "fix", check: "judgment", statement: "Fix it",
+      refs: [{ source: selected.id, anchor: "description" }] }), /Confirm or replace/);
+    assert.throws(() => update("source", { role: "initiating", id: selected.id }), /scoped ask/);
+
+    const reordered = store.mirrorLinks("session", [earlier, first, third, second], later);
+    assert.equal(store.view("session").initiatingSource.url, second.url);
+    assert.deepEqual(store.view("session").defaultSelection, selection);
+    assert.equal(store.history("session").at(-1).initiatingSourceChange, undefined);
+    const cleared = store.mirrorLinks("session", [earlier, first, third], later);
+    assert.equal(store.view("session").initiatingSource, null);
+    assert.deepEqual(store.view("session").defaultSelection, selection);
+    assert.equal(store.mirrorLinks("session", [earlier, first, third], later).revision, cleared.revision);
+    assert.deepEqual(store.lookup({ url: second.url }), []);
+    unsubscribe();
+    assert.deepEqual(updates, [["session", candidate.revision], ["session", reordered.revision], ["session", cleared.revision]]);
+    assert.deepEqual(store.history("session").filter(row => row.initiatingSourceChange).map(row => {
+      const { before, after, origin } = row.initiatingSourceChange;
+      return [before?.url, after?.url, origin];
+    }), [[undefined, second.url, "default"], [second.url, undefined, "default"]]);
+  } finally { store.close(); }
+});
+
+test("explicit initiating sources retain references and a user selection takes precedence", () => {
+  const store = openStore(":memory:");
+  try {
+    const session = "session";
+    const link = { url: source.url, kind: "issue", attachedBy: "user" };
+    const otherUrl = "https://example.test/issue/2";
+    const update = (input, actor = "agent") => sessionApi(store).update(session,
+      { ...input, expectedRevision: store.read(session).revision, reason: "Test" }, actor);
+    store.mirrorLinks(session, [link, { url: otherUrl, kind: "issue" }], now);
+    const old = store.view(session).initiatingSource;
+    update({ op: "source", role: "initiating", id: old.id, ask: "Fix the export" });
+    update({ op: "criterion", id: "fix", check: "judgment", statement: "Fix the export",
+      refs: [{ source: old.id, anchor: "description" }] });
+    assert.equal(store.view(session).initiatingSource.origin, "agent");
+    assert.throws(() => update({ op: "source", role: "initiating", id: old.id, url: otherUrl }), /different id/);
+    assert.throws(() => update({ op: "source", role: "initiating", id: old.id, kind: "document" }), /different kind/);
+    assert.throws(() => update({ op: "use-linked-goal", url: otherUrl }), /not available to the agent/);
+    assert.throws(() => update({ op: "use-linked-goal", url: "https://example.test/missing" }, "user"), /no longer attached/);
+    update({ op: "use-linked-goal", url: otherUrl }, "user");
+    const selected = store.view(session).initiatingSource;
+    assert.equal(selected.origin, "user");
+    assert.equal(store.read(session).criteria[0].refs[0].source, old.id);
+    assert.throws(() => update({ op: "source", role: "initiating", id: old.id }), /Only the user/);
+    update({ op: "source", role: "initiating", id: selected.id, ask: "Compare export results" });
+    store.mirrorLinks(session, [link], later);
+    assert.deepEqual(store.view(session).initiatingSource, { ...selected, ask: "Compare export results" });
+    update({ op: "remove-source", id: selected.id }, "user");
+    assert.equal(store.view(session).initiatingSource, null);
+    assert.equal(store.history(session).at(-1).initiatingSourceChange.origin, "user");
+
+    store.seed("seeded", "board", { source }, now);
+    store.mirrorLinks("seeded", [{ ...link, url: otherUrl }], later);
+    assert.equal(store.view("seeded").initiatingSource.origin, "consumer:board");
+    assert.equal(store.view("seeded").initiatingSource.url, source.url);
+    assert.equal(store.history("seeded")[0].initiatingSourceChange.origin, "consumer:board");
+
+    store.mirrorLinks("replaced", [link], now);
+    store.apply("replaced", 1, { op: "source", role: "initiating", id: "actual", reason: "From the request",
+      ...source, url: otherUrl }, "agent", later);
+    assert.deepEqual(store.read("replaced").sources.map(s => s.id), ["actual"]);
+  } finally { store.close(); }
+});
+
 test("consumers seed once, own their namespace and cannot write completion state", () => {
   let r = apply(initial(), { op: "seed", source, labels: { queue: "support" }, writable: ["owner", "owner"],
     guidance: "skill:board-item" }, "consumer:board");
@@ -409,6 +503,42 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     server.close();
     store.close();
   }
+});
+
+test("OpenChamber defaults from an unattributed issue and accepts an explicit pull request selection", async t => {
+  const store = openStore(":memory:");
+  const session = "ses_linked";
+  const server = createService({ token: "secret", upstream: "http://localhost", store,
+    fetch: async () => Response.json({ data: { id: session } }) });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); store.close(); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const send = (path, body) => fetch(`${url}${path}`, { headers: { authorization: "Bearer secret" },
+    method: "POST", body: JSON.stringify(body) });
+  const event = (type, linked) => send("/session-events", { v: 1, requestId: "test",
+    event: { id: type, type, at: Date.parse(now), session: { id: session, parentId: null },
+      project: { directory: null }, linked } });
+  assert.equal((await send("/session-events", {})).status, 400);
+  const pull = { id: "item-1", url: "https://example.test/pulls/1", kind: "pull", number: 1 };
+  const issue = { id: "item-2", url: source.url, kind: "issue", identifier: "EX-2" };
+  assert.deepEqual(await (await event("session-created", [pull])).json(), { ok: true });
+  assert.equal(store.view(session).harness, "opencode");
+  assert.equal(store.view(session).initiatingSource, null);
+  assert.deepEqual(await (await event("turn-started", [pull, issue])).json(), { ok: true });
+  assert.equal(store.view(session).initiatingSource.url, issue.url);
+  assert.equal(store.view(session).initiatingSource.origin, "default");
+  assert.equal(store.view(session).links[1].attachedBy, null);
+  assert.equal(store.view(session).links[1].title, null);
+  const select = { op: "use-linked-goal", url: pull.url, reason: "Picked in panel" };
+  assert.equal((await send(`/completion/${session}`, { ...select, expectedRevision: 1 })).status, 409);
+  assert.equal((await send(`/completion/${session}`, { ...select, expectedRevision: 2 })).status, 200);
+  assert.deepEqual(await (await event("question-asked", [])).json(), { ok: true });
+  assert.deepEqual(store.view(session).links, []);
+  assert.equal(store.view(session).initiatingSource.origin, "user");
+  assert.equal(store.view(session).initiatingSource.url, pull.url);
+  assert.deepEqual(store.view(session).defaultSelection.links, [{ url: pull.url, kind: "pull" }, { url: issue.url, kind: "issue" }]);
+  assert.deepEqual(await (await event("session-deleted", [])).json(), { ok: true });
+  assert.equal(store.view(session), null);
 });
 
 test("OpenChamber approves the current draft and wakes delivery without automatic continuation", async t => {

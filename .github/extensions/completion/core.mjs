@@ -18,6 +18,7 @@ export const CHECKS = ["judgment", "manual"];
 export const ACTORS = ["agent", "user", "external"];
 export const RESULTS = ["met", "waived"];
 export const OUTCOMES = ["completed", "abandoned", "not-ours"];
+export const initiatingSource = record => record?.sources.find(s => !s.removed && s.role === "initiating") ?? null;
 
 function oneOf(values, value, field) {
   requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
@@ -91,6 +92,8 @@ export function view(record, { session, harness = null, sessionState = null, upd
       if (endStates.get(source) !== "open") endStates.set(source, state);
     }
   }
+  const sources = record.sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, identity: s.identity ?? null,
+    role: s.role, origin: s.origin ?? null, removed: s.removed, ask: s.ask, endState: endStates.get(s.id) ?? null }));
   return {
     session, harness, sessionState, updatedAt, revision: record.revision, status: record.status,
     goal: record.goal ?? null,
@@ -105,8 +108,8 @@ export function view(record, { session, harness = null, sessionState = null, upd
     overdue: summary.overdue,
     groups: summary.groups.map(g => ({ id: g.id, title: g.title, summary: g.summary, labels: g.labels,
       complete: g.complete, unresolved: pending.filter(c => c.group === g.id).map(c => c.id) })),
-    sources: record.sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, identity: s.identity ?? null,
-      role: s.role, removed: s.removed, ask: s.ask, endState: endStates.get(s.id) ?? null })),
+    sources, links: record.links ?? [], defaultSelection: record.defaultSelection ?? null,
+    initiatingSource: initiatingSource({ sources }),
   };
 }
 
@@ -134,7 +137,7 @@ function list(value, name) {
 }
 
 function role(actor) {
-  if (actor === "agent" || actor === "user") return { kind: actor };
+  if (["agent", "user", "host"].includes(actor)) return { kind: actor };
   const consumer = typeof actor === "string" ? /^consumer:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})$/.exec(actor) : null;
   requireThat(consumer, "Invalid actor.");
   return { kind: "consumer", name: consumer[1] };
@@ -159,7 +162,7 @@ function setLabel(labels, namespace, key, value) {
   return result;
 }
 
-function addSource(record, input) {
+function addSource(record, input, actor, sourceRole = record.sources.length ? "added" : "initiating") {
   const key = id(input.id);
   requireThat(!record.sources.some(s => s.id === key), "Source identifier already exists.");
   oneOf(SOURCE_KINDS, input.kind, "source kind");
@@ -168,8 +171,63 @@ function addSource(record, input) {
   if (input.referredBy) requireThat(!one(record.sources, input.referredBy).removed, "Referring source was removed.");
   record.sources.push({ id: key, kind: input.kind, url, ask: text(input.ask, "source ask"),
     identity: input.identity ? text(input.identity, "source identity", 500) : null,
-    role: record.sources.length ? "added" : "initiating", referredBy: input.referredBy ?? null,
+    role: sourceRole, ...(sourceRole === "initiating" ? { origin: actor } : {}), referredBy: input.referredBy ?? null,
     removed: false });
+}
+
+function clearDefault(record, source) {
+  if (source?.origin !== "default") return;
+  // Provisional sources cannot have criterion references. Their history still retains the snapshot.
+  record.sources = record.sources.filter(item => item !== source);
+  record.linkDefaultDismissed = true;
+}
+
+function selectSource(record, source, origin) {
+  const current = initiatingSource(record);
+  requireThat(origin === "user" || current?.origin !== "user" || current === source,
+    "Only the user can replace the initiating source they selected.");
+  requireThat(!source.removed, "Source was removed.");
+  if (current && current !== source) {
+    current.role = "added";
+    clearDefault(record, current);
+  }
+  source.role = "initiating";
+  if (current !== source || source.origin !== "user") source.origin = origin;
+}
+
+function linkedSource(record, item) {
+  const source = record.sources.find(s => s.url === item.url);
+  if (source) return source;
+  let suffix = record.revision;
+  while (record.sources.some(s => s.id === `linked-${suffix}`)) suffix++;
+  const created = { id: `linked-${suffix}`, url: item.url, kind: "work-item", ask: "", identity: null,
+    role: "added", referredBy: null, removed: false };
+  record.sources.push(created);
+  return created;
+}
+
+function mirrorLinks(record, links, now) {
+  requireThat(Array.isArray(links), "Expected a session links snapshot.");
+  const previous = new Map((record.links ?? []).map(item => [item.url, item]));
+  const mirrored = new Map();
+  for (const item of links) {
+    const url = typeof item?.url === "string" && item.url.length <= 2000 ? safeLink(item.url) : null;
+    if (!url || typeof item.kind !== "string" || !item.kind.trim() || mirrored.has(url)) continue;
+    const old = previous.get(url);
+    mirrored.set(url, { url, kind: item.kind,
+      title: typeof item.title === "string" ? item.title : null,
+      attachedBy: typeof item.attachedBy === "string" ? item.attachedBy : null,
+      firstSeenAt: old?.firstSeenAt ?? now });
+  }
+  if (mirrored.size || record.links) record.links = [...mirrored.values()];
+  const current = initiatingSource(record);
+  if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
+  if (current || record.linkDefaultDismissed || record.defaultSelection) return;
+  const issue = record.links?.find(item => item.kind === "issue");
+  if (issue && !record.sources.some(source => source.url === issue.url)) {
+    selectSource(record, linkedSource(record, issue), "default");
+    record.defaultSelection = { url: issue.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
+  }
 }
 
 export function safeLink(value) {
@@ -208,6 +266,7 @@ function refs(value, sources) {
   const result = list(value, "source references").map(r => {
     const source = one(sources, r?.source);
     requireThat(!source.removed, "Cannot reference a removed source.");
+    requireThat(source.origin !== "default", "Confirm or replace the provisional source before referencing it.");
     const anchor = text(r.anchor, "anchor");
     return { source: source.id, anchor, revision: r.revision ? text(r.revision, "source revision") : null };
   });
@@ -271,6 +330,7 @@ export function transition(stored, input, actor, now) {
   const { op } = input;
   const reason = text(input.reason, "change reason");
   const user = who.kind === "user";
+  requireThat(who.kind !== "host" || op === "mirror-links", "The host can only mirror session links.");
   requireThat(who.kind !== "consumer" || ["seed", "label"].includes(op),
     "A consumer can only seed a record and set its own labels.");
   switch (op) {
@@ -293,7 +353,7 @@ export function transition(stored, input, actor, now) {
         record.guidance = input.guidance === null ? null : { consumer: namespace, ref: guidanceRef(input.guidance) };
       }
       // The initiating source is set only once; a session that already recorded sources keeps them.
-      if (input.source !== undefined && !record.sources.length) addSource(record, { id: "initiating", ...input.source });
+      if (input.source !== undefined && !record.sources.length) addSource(record, { id: "initiating", ...input.source }, actor);
       break;
     }
     case "goal":
@@ -315,9 +375,38 @@ export function transition(stored, input, actor, now) {
       else record.groups[index] = group;
       break;
     }
-    case "source":
-      addSource(record, input);
+    case "mirror-links":
+      requireThat(who.kind === "host", "Only the host can mirror session links.");
+      mirrorLinks(record, input.links, now);
       break;
+    case "use-linked-goal": {
+      requireThat(user, "Only the user can select a mirrored link in the panel.");
+      const item = record.links?.find(item => item.url === input.url);
+      requireThat(item, "The link is no longer attached to this session.");
+      const source = linkedSource(record, item);
+      source.removed = false;
+      selectSource(record, source, "user");
+      break;
+    }
+    case "source": {
+      if (input.role === undefined) {
+        addSource(record, input, actor);
+        break;
+      }
+      oneOf(["initiating"], input.role, "source role");
+      const source = record.sources.find(s => s.id === input.id);
+      if (!source) {
+        addSource(record, input, actor, "added");
+        selectSource(record, record.sources.at(-1), actor);
+        break;
+      }
+      requireThat(input.url === undefined || link(input.url) === source.url, "Use a different id to select a different URL.");
+      requireThat(input.kind === undefined || input.kind === source.kind, "The existing source has a different kind.");
+      requireThat(source.origin !== "default" || input.ask !== undefined, "Confirm the provisional source with its scoped ask.");
+      selectSource(record, source, actor);
+      if (input.ask !== undefined) source.ask = text(input.ask, "source ask");
+      break;
+    }
     case "identity": {
       const source = one(record.sources, input.id ?? input.source);
       requireThat(!source.removed, "Source was removed.");
@@ -331,7 +420,9 @@ export function transition(stored, input, actor, now) {
       requireThat(user, "Only the user can remove sources.");
       const source = one(record.sources, input.id);
       requireThat(!source.removed, "Source was removed.");
-      source.removed = true;
+      if (source.role === "initiating") record.linkDefaultDismissed = true;
+      if (source.origin === "default") clearDefault(record, source);
+      else source.removed = true;
       detach(record, source.id, () => false);
       break;
     }

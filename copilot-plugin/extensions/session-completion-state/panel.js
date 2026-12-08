@@ -1,4 +1,4 @@
-import { view } from "./core.mjs";
+import { initiatingSource, view } from "./core.mjs";
 import { sourceChips } from "./overview.mjs";
 import { renderSourceChips } from "./source-chips.mjs";
 
@@ -396,12 +396,30 @@ function renderQuickActions(shortcuts = []) {
     runAction(event.currentTarget, { op: "shortcut", id }))));
 }
 
+function renderSessionLinks(record) {
+  const section = $("session-links");
+  const links = snapshot.capabilities?.linkedGoals ? record?.links ?? [] : [];
+  const current = initiatingSource(record);
+  section.hidden = !links.length;
+  section.querySelector("ul").replaceChildren(...links.map(item => {
+    const row = node("li", "", "row");
+    row.append(evidenceLink(item.url, item.title || item.url));
+    const source = record.sources.find(s => s.url === item.url);
+    if (source && source === current && current.origin === "user") row.append(node("small", "Selected goal"));
+    else row.append(button("Use as goal", event => runAction(event.currentTarget, {
+      op: "use-linked-goal", url: item.url, expectedRevision: record.revision, reason: "Selected this linked item as the goal in the panel.",
+    })));
+    return row;
+  }));
+}
+
 function render() {
   const { record, summary } = snapshot;
   $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
   $("automatic").disabled = false;
   $("automatic").checked = record?.automatic ?? false;
   renderQuickActions(snapshot.capabilities?.shortcuts);
+  renderSessionLinks(record);
   $("overview").replaceChildren();
   const focus = rowFocus();
   const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map(el => el.dataset.criterion));
@@ -416,6 +434,7 @@ function render() {
   const goal = sessionGoal(record);
   const goalBlock = node("div", "", "session-goal");
   goalBlock.append(node("h2", "Session goal"), node("p", goal || "No session goal recorded.", goal ? "" : "muted"));
+  if (initiatingSource(record)?.origin === "default") goalBlock.append(node("small", "from first link (issue) · awaiting confirmation"));
   $("overview").append(goalBlock);
   $("overview").append(node("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
     node("p", record.outcome?.reason ?? record.status));
@@ -508,7 +527,7 @@ async function refreshHistory() {
     const events = await request("/history");
     if (version !== historyVersion) return;
     target.replaceChildren(...events.reverse().map(event => node("p",
-      `${new Date(event.at).toLocaleString()} · ${event.actor} · ${event.operation}: ${event.reason}`)));
+      `${new Date(event.at).toLocaleString()} · ${event.initiatingSourceChange?.origin ?? event.actor} · ${event.operation}: ${event.reason}`)));
   } catch (error) {
     if (version === historyVersion) target.textContent = error.message;
   }
@@ -585,6 +604,8 @@ if (host.live) {
     renderQuickActions();
     pendingOpen = null;
     $("sources").hidden = true;
+    $("session-links").hidden = true;
+    $("session-links").querySelector("ul").replaceChildren();
     $("sources").querySelector(".row").replaceChildren();
     $("history").open = false;
     $("history").querySelector("div").replaceChildren();
