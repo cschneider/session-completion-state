@@ -296,6 +296,7 @@ export function transition(previous, input, actor, now) {
       requireThat(!old || (active(old) && (user || !old.protected)), "Criterion is retired or protected by a user decision.");
       const statement = text(input.statement, "criterion statement");
       oneOf(CHECKS, input.check, "check");
+      requireThat(!old?.draft || input.check === "manual", "A draft approval requires a manual criterion.");
       const group = input.group === undefined ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
       const references = refs(input.refs ?? old?.refs ?? [], record.sources);
       const local = input.local ?? old?.local ?? !references.length;
@@ -303,6 +304,7 @@ export function transition(previous, input, actor, now) {
       requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
       const material = Boolean(old && (input.material || input.check !== old.check ||
         (input.material !== false && statement !== old.statement)));
+      requireThat(!material || !old?.draft || old.draft.state === "pending", "An approved draft cannot be edited.");
       const state = material ? "open" : old?.state ?? "open";
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
@@ -319,6 +321,55 @@ export function transition(previous, input, actor, now) {
       else record.criteria.push(current);
       break;
     }
+    case "draft": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion) && criterion.check === "manual" && unresolved(criterion) &&
+        (!criterion.draft || criterion.draft.state === "pending"), "Only a pending manual approval can receive a draft.");
+      requireThat(typeof input.draftText === "string" && input.draftText.trim() && input.draftText.length <= 16000,
+        "Provide the full draft (up to 16000 characters).");
+      const target = link(input.url);
+      if (criterion.draft?.target === target && criterion.draft.text === input.draftText) break;
+      criterion.draft = { target, text: input.draftText, state: "pending" };
+      criterion.revision++;
+      criterion.state = "blocked";
+      criterion.recheck = false;
+      criterion.next = next({ kind: "user", unblock: "Approve the exact draft and destination." }, criterion.next, now);
+      break;
+    }
+    case "approve-draft":
+    case "claim-draft":
+    case "finish-draft": {
+      const criterion = one(record.criteria, input.id);
+      const draft = criterion.draft;
+      requireThat(active(criterion) && draft && input.criterionRevision === criterion.revision,
+        "The draft approval has changed. Review the current draft.", "stale");
+      if (op === "approve-draft") {
+        const decision = user ? null : text(input.userDecision, "user decision");
+        requireThat(draft.state === "pending" && unresolved(criterion), "The draft is no longer awaiting approval.");
+        draft.state = "approved";
+        draft.approval = { at: now, ...(decision ? { decision } : {}) };
+        criterion.next = next({ kind: "agent" }, criterion.next, now);
+        criterion.state = "open";
+        criterion.protected = true;
+      } else if (op === "claim-draft") {
+        requireThat(who.kind === "agent" && draft.state === "approved", "The draft is not available to send.");
+        draft.state = "sending";
+      } else {
+        requireThat(who.kind === "agent" && draft.state === "sending", "The draft is not being sent.");
+        if (input.url) {
+          draft.url = link(input.url);
+          draft.state = "posted";
+          criterion.verdict = { result: "met", evidence: reason, url: draft.url, actor, criterionRevision: criterion.revision, at: now };
+          criterion.state = "met";
+        } else {
+          draft.error = text(input.evidence, "send error");
+          draft.state = "failed";
+          criterion.next = next({ kind: "user", unblock: "Decide how to proceed after the send failure." }, criterion.next, now);
+          criterion.state = "blocked";
+        }
+      }
+      break;
+    }
     case "wait":
     case "recheck":
     case "withdraw":
@@ -326,6 +377,9 @@ export function transition(previous, input, actor, now) {
     case "verdict": {
       const criterion = one(record.criteria, input.id);
       requireThat(active(criterion), "Criterion is retired.");
+      requireThat(!criterion.draft || op === "wait" || op === "withdraw" || op === "retire" ||
+        (op === "verdict" && input.result === "waived" && ["pending", "failed"].includes(criterion.draft.state)),
+      "Use the draft approval and delivery operations for this criterion.");
       const decision = op === "verdict" && input.userDecision !== undefined
         ? text(input.userDecision, "user decision") : null;
       requireThat(!decision || criterion.check === "manual", "A user decision applies only to a manual criterion.");

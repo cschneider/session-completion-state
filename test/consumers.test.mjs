@@ -389,6 +389,8 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     const empty = await (await call("/completion/ses_known")).json();
     assert.deepEqual([empty.record, empty.capabilities.continuation], [null, true]);
     const post = body => call("/completion/ses_known", { method: "POST", body: JSON.stringify(body) });
+    assert.equal((await post({ op: "shortcut", id: "status" })).status, 200);
+    assert.match(synthetic.pop().text, /^Are we done\?/);
     const saved = await (await post({ op: "status", status: "From the panel", expectedRevision: 0, reason: "User note" })).json();
     assert.equal(saved.record.status, "From the panel");
     const enabled = await (await post({ op: "automatic", enabled: true, expectedRevision: 1, reason: "Opt in" })).json();
@@ -405,6 +407,71 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     server.close();
     store.close();
   }
+});
+
+test("OpenChamber approves the current draft and wakes delivery without automatic continuation", async t => {
+  const store = openStore(":memory:");
+  const session = "ses_draft";
+  const api = sessionApi(store);
+  const update = (op, input = {}, actor = "agent") => api.update(session, {
+    op, expectedRevision: api.read(session).record?.revision ?? 0, id: "post", reason: "Fixture", ...input,
+  }, actor);
+  const messages = [];
+  let upstreamAvailable = false;
+  const server = createService({ token: "secret", upstream: "http://localhost", store, fetch: async (url, init) => {
+    if (url.pathname.endsWith("/synthetic")) {
+      messages.push(JSON.parse(init.body));
+      return new Response("{}", { status: upstreamAvailable ? 200 : 503 });
+    }
+    return Response.json({ data: { id: session, time: {} } });
+  } });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); store.close(); });
+  const target = "https://example.com/issues/3#discussion";
+  const criterion = () => api.read(session).record.criteria[0];
+  const approve = criterionRevision => fetch(`http://127.0.0.1:${server.address().port}/completion/${session}`, {
+    method: "POST", headers: { authorization: "Bearer secret" },
+    body: JSON.stringify({ op: "approve-draft", id: "post", criterionRevision }),
+  });
+  update("criterion", { statement: "Post the approved comment", check: "manual" });
+  update("draft", { url: target, draftText: "Old draft" });
+  const old = criterion().revision;
+  const draftText = "New draft\n\nFooter\n";
+  update("draft", { url: target, draftText });
+  const revision = criterion().revision;
+  assert.equal(criterion().draft.text, draftText);
+  assert.equal(criterion().draft.target, target);
+  assert.throws(() => update("claim-draft", { criterionRevision: revision }), /not available/);
+  assert.equal((await approve(old)).status, 409);
+  assert.equal(messages.length, 0);
+  assert.match((await (await approve(revision)).json()).error, /Approval was saved/);
+  assert.equal(criterion().draft.state, "approved");
+  assert.equal(api.read(session).record.automatic, false);
+  assert.equal(api.read(session).summary.ready, false);
+  assert.throws(() => update("draft", { url: target, draftText: "Changed" }), /pending manual approval/);
+  upstreamAvailable = true;
+  assert.equal((await approve(revision)).status, 200);
+  assert.equal(messages[0].id, messages[1].id);
+  assert.equal(messages[1].resume, true);
+  assert.doesNotMatch(messages[1].text, /New draft/);
+  update("claim-draft", { criterionRevision: revision });
+  assert.equal(criterion().draft.state, "sending");
+  assert.throws(() => update("claim-draft", { criterionRevision: revision }), /not available/);
+  update("finish-draft", { criterionRevision: revision, url: "https://example.com/issues/3#comment-5" });
+  assert.equal(criterion().draft.state, "posted");
+  assert.equal(api.read(session).summary.ready, true);
+  assert.equal((await approve(revision)).status, 200);
+  assert.equal(messages.length, 2);
+
+  update("criterion", { id: "failed", statement: "Post the reply", check: "manual" });
+  const failure = update("draft", { id: "failed", url: target, draftText: "Reply" }).record.criteria[1];
+  const reply = { id: failure.id, criterionRevision: failure.revision };
+  update("approve-draft", { ...reply, userDecision: "Send the reply" });
+  update("claim-draft", reply);
+  const failed = update("finish-draft", { ...reply, evidence: "The destination rejected the post." });
+  assert.equal(failed.record.criteria[1].draft.error, "The destination rejected the post.");
+  assert.equal(failed.record.criteria[1].next.kind, "user");
+  assert.equal(failed.summary.ready, false);
 });
 
 test("the OpenChamber overview reads only requested OpenCode records and requires authentication", async () => {

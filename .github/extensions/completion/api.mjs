@@ -13,7 +13,7 @@ const string = { type: "string" };
 const strings = { type: "array", items: string };
 const nullableString = { type: ["string", "null"] };
 export const AGENT_OPERATIONS = ["goal", "status", "group", "source", "identity", "label", "criterion", "wait", "recheck", "withdraw",
-  "retire", "move", "verdict", "outcome", "reopen"];
+  "retire", "move", "verdict", "outcome", "reopen", "draft", "approve-draft", "claim-draft", "finish-draft"];
 const reference = { ...object, required: ["source", "anchor"], additionalProperties: false,
   properties: { source: string, anchor: string, revision: string } };
 
@@ -43,6 +43,7 @@ export const TOOL_SPECS = [
       criterionRevision: { type: "integer", minimum: 1 }, result: { ...string, enum: RESULTS }, evidence: string,
       userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string, anchor: string, replacements: strings,
+      draftText: { ...string, description: "Op draft: attach the exact full text to a pending manual criterion, with url as the exact posting destination. Op approve-draft needs the user's exact chat approval as userDecision; the panel can approve directly. Before sending, claim-draft with the approved criterionRevision; only send after a successful claim. Use finish-draft with the verified post url or with evidence describing the send error." },
     } },
   },
 ];

@@ -1,5 +1,5 @@
 // openchamber/service.mjs
-import { timingSafeEqual } from "node:crypto";
+import { createHash as createHash2, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 // .github/extensions/completion/core.mjs
@@ -325,12 +325,14 @@ function transition(previous, input, actor, now) {
       requireThat(!old || active(old) && (user || !old.protected), "Criterion is retired or protected by a user decision.");
       const statement = text(input.statement, "criterion statement");
       oneOf(CHECKS, input.check, "check");
+      requireThat(!old?.draft || input.check === "manual", "A draft approval requires a manual criterion.");
       const group = input.group === void 0 ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
       const references = refs(input.refs ?? old?.refs ?? [], record.sources);
       const local = input.local ?? old?.local ?? !references.length;
       requireThat(typeof local === "boolean" && (local || references.length), "Criterion requires a source or local ask.");
       requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
       const material = Boolean(old && (input.material || input.check !== old.check || input.material !== false && statement !== old.statement));
+      requireThat(!material || !old?.draft || old.draft.state === "pending", "An approved draft cannot be edited.");
       const state = material ? "open" : old?.state ?? "open";
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
@@ -362,6 +364,59 @@ function transition(previous, input, actor, now) {
       else record.criteria.push(current);
       break;
     }
+    case "draft": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion) && criterion.check === "manual" && unresolved(criterion) && (!criterion.draft || criterion.draft.state === "pending"), "Only a pending manual approval can receive a draft.");
+      requireThat(
+        typeof input.draftText === "string" && input.draftText.trim() && input.draftText.length <= 16e3,
+        "Provide the full draft (up to 16000 characters)."
+      );
+      const target = link(input.url);
+      if (criterion.draft?.target === target && criterion.draft.text === input.draftText) break;
+      criterion.draft = { target, text: input.draftText, state: "pending" };
+      criterion.revision++;
+      criterion.state = "blocked";
+      criterion.recheck = false;
+      criterion.next = next({ kind: "user", unblock: "Approve the exact draft and destination." }, criterion.next, now);
+      break;
+    }
+    case "approve-draft":
+    case "claim-draft":
+    case "finish-draft": {
+      const criterion = one(record.criteria, input.id);
+      const draft = criterion.draft;
+      requireThat(
+        active(criterion) && draft && input.criterionRevision === criterion.revision,
+        "The draft approval has changed. Review the current draft.",
+        "stale"
+      );
+      if (op === "approve-draft") {
+        const decision = user ? null : text(input.userDecision, "user decision");
+        requireThat(draft.state === "pending" && unresolved(criterion), "The draft is no longer awaiting approval.");
+        draft.state = "approved";
+        draft.approval = { at: now, ...decision ? { decision } : {} };
+        criterion.next = next({ kind: "agent" }, criterion.next, now);
+        criterion.state = "open";
+        criterion.protected = true;
+      } else if (op === "claim-draft") {
+        requireThat(who.kind === "agent" && draft.state === "approved", "The draft is not available to send.");
+        draft.state = "sending";
+      } else {
+        requireThat(who.kind === "agent" && draft.state === "sending", "The draft is not being sent.");
+        if (input.url) {
+          draft.url = link(input.url);
+          draft.state = "posted";
+          criterion.verdict = { result: "met", evidence: reason, url: draft.url, actor, criterionRevision: criterion.revision, at: now };
+          criterion.state = "met";
+        } else {
+          draft.error = text(input.evidence, "send error");
+          draft.state = "failed";
+          criterion.next = next({ kind: "user", unblock: "Decide how to proceed after the send failure." }, criterion.next, now);
+          criterion.state = "blocked";
+        }
+      }
+      break;
+    }
     case "wait":
     case "recheck":
     case "withdraw":
@@ -369,6 +424,10 @@ function transition(previous, input, actor, now) {
     case "verdict": {
       const criterion = one(record.criteria, input.id);
       requireThat(active(criterion), "Criterion is retired.");
+      requireThat(
+        !criterion.draft || op === "wait" || op === "withdraw" || op === "retire" || op === "verdict" && input.result === "waived" && ["pending", "failed"].includes(criterion.draft.state),
+        "Use the draft approval and delivery operations for this criterion."
+      );
       const decision = op === "verdict" && input.userDecision !== void 0 ? text(input.userDecision, "user decision") : null;
       requireThat(!decision || criterion.check === "manual", "A user decision applies only to a manual criterion.");
       const decided = user || decision !== null;
@@ -484,7 +543,11 @@ var AGENT_OPERATIONS = [
   "move",
   "verdict",
   "outcome",
-  "reopen"
+  "reopen",
+  "draft",
+  "approve-draft",
+  "claim-draft",
+  "finish-draft"
 ];
 var reference = {
   ...object,
@@ -542,7 +605,8 @@ var TOOL_SPECS = [
       userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string,
       anchor: string,
-      replacements: strings
+      replacements: strings,
+      draftText: { ...string, description: "Op draft: attach the exact full text to a pending manual criterion, with url as the exact posting destination. Op approve-draft needs the user's exact chat approval as userDecision; the panel can approve directly. Before sending, claim-draft with the approved criterionRevision; only send after a successful claim. Use finish-draft with the verified post url or with evidence describing the send error." }
     } }
   }
 ];
@@ -919,7 +983,14 @@ function httpHost(upstream, token, fetch = globalThis.fetch) {
 }
 
 // openchamber/service.mjs
-var CAPABILITIES = { continuation: true, live: false };
+var shortcuts = [
+  { id: "status", label: "Status", text: "Are we done? Summarize what's verified, what's still open, and who acts next. Flag any completion criteria that no longer match the work." },
+  { id: "recheck", label: "Recheck", text: "Check again using current evidence. Tell me what changed and whether the previous blocker is gone." },
+  { id: "continue", label: "Continue", text: "Pick up from where you stopped. Work through the remaining steps you can take and stop only if you hit a blocker or need my decision." },
+  { id: "preview", label: "Show preview", text: "Show me a visual preview of the proposed change before implementing it. Use representative current data where possible." },
+  { id: "follow-through", label: "Follow through until live", text: "If this session has a change to ship, carry it through the remaining review, merge, release, or rollout steps that apply. Get any required approvals and verify it's live on the intended target." }
+];
+var CAPABILITIES = { continuation: true, live: false, draftApproval: true, shortcuts };
 var sessionId = "ses[\\w-]{1,160}";
 var sessionPattern = new RegExp(`^${sessionId}$`);
 var panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
@@ -928,6 +999,40 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
   const opencode = httpHost(upstream, token, fetch);
+  function wake(sessionID, text2, description, id2) {
+    return opencode.session.synthetic(
+      { sessionID, text: text2, description, ...id2 ? { id: id2 } : {}, delivery: "queue", resume: true },
+      { signal: AbortSignal.timeout(5e3) }
+    );
+  }
+  async function approveDraft(session, command) {
+    const state = api.read(session);
+    const criterion = state.record?.criteria.find((item) => item.id === command.id);
+    requireThat(
+      criterion?.draft && criterion.revision === command.criterionRevision && criterion.state !== "retired",
+      "The draft approval has changed. Review the current draft.",
+      "stale"
+    );
+    if (criterion.draft.state === "pending") {
+      api.update(session, {
+        op: "approve-draft",
+        id: criterion.id,
+        criterionRevision: criterion.revision,
+        expectedRevision: state.record.revision,
+        reason: "Approved the displayed draft and destination in the panel."
+      }, "user");
+    } else if (criterion.draft.state !== "approved") {
+      return state;
+    }
+    const key = JSON.stringify([session, criterion.id, criterion.revision]);
+    const id2 = `msg_${createHash2("sha256").update(`completion-draft:${key}`).digest("hex")}`;
+    try {
+      await wake(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill.`, "Completion: approved draft", id2);
+    } catch {
+      throw new CompletionError("wake", "Approval was saved, but the session could not be notified. Use Resume send to notify it again.");
+    }
+    return api.read(session);
+  }
   function start(session) {
     void continueSession({ store }, opencode, session, AbortSignal.timeout(1e4), { start: true }).catch((error) => process.emitWarning("Completion could not start an OpenCode continuation: " + error.name));
   }
@@ -972,9 +1077,18 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
         signal: AbortSignal.timeout(5e3)
       });
       if (target.status === 404) return json(404, { error: "This session is not available on the connected OpenCode server." });
-      if (!target.ok || (await target.json()).data?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
+      const verified = target.ok ? (await target.json()).data : null;
+      if (verified?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
       if (history) return json(200, api.history(session));
       if (command) {
+        if (command.op === "shortcut" || command.op === "approve-draft") {
+          requireThat(verified.time?.archived === void 0, "Unarchive this session before sending it a command.");
+          if (command.op === "approve-draft") return json(200, { ...await approveDraft(session, command), capabilities: CAPABILITIES });
+          const shortcut = shortcuts.find((item) => item.id === command.id);
+          requireThat(shortcut, "Unknown session shortcut.");
+          await wake(session, shortcut.text, shortcut.label);
+          return json(200, { ...api.read(session), capabilities: CAPABILITIES });
+        }
         const result = api.update(session, command, "user");
         if (command.op === "automatic" && command.enabled === true) start(session);
         return json(200, { ...result, capabilities: CAPABILITIES });

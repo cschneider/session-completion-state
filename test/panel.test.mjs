@@ -21,19 +21,29 @@ function panelHost() {
       { kind: "document", url: "https://example.com/runbook", ask: "Verify the result" },
       { kind: "document", url: "https://example.com/old", ask: "Old runbook", removed: true },
     ] };
-  const outcomeKind = new URL(location.href).searchParams.get("outcome");
+  const params = new URL(location.href).searchParams;
+  const outcomeKind = params.get("outcome");
+  const withDraft = params.has("draft");
+  if (withDraft) criterion.draft = { state: "pending", target: "https://example.com/issues/3", text: "Full draft\n\nFooter" };
   if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
   globalThis.completionHost = {
     async request(path, command) {
       if (path !== "/state") throw new Error(`Unexpected request: ${path}`);
-      if (command) {
+      if (command?.op === "shortcut") {
+        writes.push(command);
+      } else if (command?.op === "approve-draft") {
+        writes.push(command);
+        record.revision++;
+        criterion.draft = { ...criterion.draft, state: "posted", url: "https://example.com/issues/3#comment-5" };
+      } else if (command) {
         writes.push(command);
         record.revision++;
         criterion.state = command.result;
         criterion.verdict = { actor: "user", evidence: command.evidence };
       }
-      return { record: structuredClone(record), summary: { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] } };
+      return { record: structuredClone(record), summary: { headline: outcomeKind ?? "needs-user", overdue: [], groups: [] },
+        capabilities: withDraft ? { draftApproval: true, shortcuts: [{ id: "status", label: "Status" }] } : {} };
     },
   };
 }
@@ -107,6 +117,23 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       await frame.getByText("An outcome was recorded").waitFor();
       assert.equal(await frame.getByRole("button", { name: "Reopen", exact: true }).count(), 0);
     }
+  });
+  await t.test("Session shortcuts and draft approvals send without opening the edit dialog", async () => {
+    await page.goto("http://panel.test/?draft");
+    const frame = page.frameLocator("iframe");
+    await frame.getByRole("group", { name: "Session commands" }).getByRole("button", { name: "Status" }).click();
+    const approve = frame.getByRole("button", { name: "Approve and send" });
+    assert.equal(await approve.isVisible(), false);
+    await frame.getByRole("button", { name: "Verify the change" }).click();
+    const preview = frame.locator(".draft-preview");
+    assert.equal(await preview.locator("pre").textContent(), "Full draft\n\nFooter");
+    assert.equal(await preview.getByRole("link").getAttribute("href"), "https://example.com/issues/3");
+    await approve.click();
+    await preview.getByRole("link", { name: "Open posted message" }).waitFor();
+    assert.equal(await frame.getByRole("dialog").isVisible(), false);
+    assert.deepEqual(await frame.locator("body").evaluate(() => writes), [
+      { op: "shortcut", id: "status" }, { op: "approve-draft", id: "check", criterionRevision: 2 },
+    ]);
   });
   await t.test("Record labels and active goal sources are visible before expanding source controls", async () => {
     await page.goto("http://panel.test/");

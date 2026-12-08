@@ -54,6 +54,23 @@ function message(el, value) {
 }
 
 const request = (path, command) => host.request(path, command);
+let actionError = "";
+
+async function runAction(control, command) {
+  const session = sessionVersion;
+  control.disabled = true;
+  actionError = "";
+  try {
+    await request("/state", command);
+  } catch (error) {
+    if (session === sessionVersion) actionError = error.message;
+  } finally {
+    if (session === sessionVersion) {
+      await refresh();
+      control.disabled = false;
+    }
+  }
+}
 
 function begin(title, prepare, statement, scope) {
   edit = { revision: snapshot.record.revision, prepare, focus: rowFocus() };
@@ -189,6 +206,19 @@ function criterionRow(c, sources, view, late, expanded) {
   if (c.dueAt) {
     detail.append(node("small", `${late ? "Overdue since" : "Due"} ${new Date(c.dueAt).toLocaleString()}`, late ? "wait" : ""));
   }
+  if (c.draft) {
+    const { state, target, text, url, error } = c.draft;
+    const status = { pending: c.state === "waived" ? "Waived" : "Awaiting your approval", approved: "Approved · waiting to send", sending: "Sending…",
+      posted: "Posted", failed: "Send failed" }[state];
+    const draft = node("div", "", "draft-preview");
+    draft.append(node("strong", status), evidenceLink(target, target), node("pre", text));
+    if (error) draft.append(node("p", error, "wait"));
+    if (url) draft.append(evidenceLink(url, "Open posted message"));
+    if (state === "pending" && !snapshot.capabilities?.draftApproval) {
+      draft.append(node("small", "Reply in the session to approve this draft."));
+    }
+    detail.append(draft);
+  }
   if (c.verdict) {
     detail.append(node("small", `${c.recheck ? "Previous evidence · " : ""}${c.verdict.actor}: ${c.verdict.evidence}`));
     if (c.verdict.userDecision) detail.append(node("small", `Decided in session: “${c.verdict.userDecision}”`));
@@ -206,13 +236,20 @@ function criterionRow(c, sources, view, late, expanded) {
   }
   if (c.state !== "retired") {
     const controls = node("div", "", "criterion-actions");
-    controls.append(iconControl("correct", "Correct", "correct", () => begin("Correct criterion", (reason, statement) => ({
+    const draftState = c.draft?.state;
+    if (snapshot.capabilities?.draftApproval && ["pending", "approved"].includes(draftState) && c.state !== "waived") {
+      const approve = iconControl("mark", draftState === "pending" ? "Approve and send" : "Resume send", "approve-draft", event =>
+        runAction(event.currentTarget, { op: "approve-draft", id: c.id, criterionRevision: c.revision }));
+      approve.classList.add("draft-action");
+      controls.append(approve);
+    }
+    if (!c.draft || draftState === "pending") controls.append(iconControl("correct", "Correct", "correct", () => begin("Correct criterion", (reason, statement) => ({
       op: "criterion", id: c.id, statement, check: c.check, group: c.group, reason,
     }), c.statement)));
-    if (c.state !== "met" || c.recheck) controls.append(iconControl("mark", "Mark met", "mark", () => begin("Record evidence", reason => ({
+    if (!c.draft && (c.state !== "met" || c.recheck)) controls.append(iconControl("mark", "Mark met", "mark", () => begin("Record evidence", reason => ({
       op: "verdict", id: c.id, result: "met", criterionRevision: c.revision, evidence: reason, reason,
     }))));
-    if (c.state !== "waived") controls.append(iconControl("waived", "Waive", "waive", () => begin("Waive criterion", reason => ({
+    if (c.state !== "waived" && (!c.draft || ["pending", "failed"].includes(draftState))) controls.append(iconControl("waived", "Waive", "waive", () => begin("Waive criterion", reason => ({
       op: "verdict", id: c.id, result: "waived", criterionRevision: c.revision, evidence: reason, reason,
     }))));
     row.append(controls);
@@ -331,6 +368,10 @@ function render() {
   $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
   $("automatic").disabled = false;
   $("automatic").checked = record?.automatic ?? false;
+  const shortcuts = snapshot.capabilities?.shortcuts ?? [];
+  $("shortcuts").hidden = !shortcuts.length;
+  $("shortcuts").replaceChildren(...shortcuts.map(({ id, label }) => button(label, event =>
+    runAction(event.currentTarget, { op: "shortcut", id }))));
   $("overview").replaceChildren();
   const focus = rowFocus();
   const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map(el => el.dataset.criterion));
@@ -378,7 +419,7 @@ async function refresh() {
       current.summary?.overdue.join() !== snapshot.summary?.overdue.join();
     snapshot = current;
     if (changed) render();
-    message($("error"), "");
+    message($("error"), actionError);
     if ($("history").open) await refreshHistory();
   } catch (error) {
     if (version === requestVersion) message($("error"), error.message);
@@ -460,6 +501,7 @@ if (host.live) {
     sessionVersion++;
     historyVersion++;
     snapshot = undefined;
+    actionError = "";
     edit = undefined;
     editDialog.close();
     saveButton.disabled = false;
@@ -468,7 +510,7 @@ if (host.live) {
       $(id).open = false;
       $(id).querySelector("div").replaceChildren();
     }
-    for (const id of ["overview", "groups"]) $(id).replaceChildren();
+    for (const id of ["overview", "groups", "shortcuts"]) $(id).replaceChildren();
     message($("error"), "");
     void refresh();
   });

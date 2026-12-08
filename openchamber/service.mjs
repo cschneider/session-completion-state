@@ -1,5 +1,5 @@
 // OpenChamber host service: serves single-session panel requests and local project overview reads.
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
@@ -8,7 +8,14 @@ import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { continueSession, httpHost } from "../opencode/continuation.mjs";
 
-export const CAPABILITIES = { continuation: true, live: false };
+const shortcuts = [
+  { id: "status", label: "Status", text: "Are we done? Summarize what's verified, what's still open, and who acts next. Flag any completion criteria that no longer match the work." },
+  { id: "recheck", label: "Recheck", text: "Check again using current evidence. Tell me what changed and whether the previous blocker is gone." },
+  { id: "continue", label: "Continue", text: "Pick up from where you stopped. Work through the remaining steps you can take and stop only if you hit a blocker or need my decision." },
+  { id: "preview", label: "Show preview", text: "Show me a visual preview of the proposed change before implementing it. Use representative current data where possible." },
+  { id: "follow-through", label: "Follow through until live", text: "If this session has a change to ship, carry it through the remaining review, merge, release, or rollout steps that apply. Get any required approvals and verify it's live on the intended target." },
+];
+export const CAPABILITIES = { continuation: true, live: false, draftApproval: true, shortcuts };
 const sessionId = "ses[\\w-]{1,160}";
 const sessionPattern = new RegExp(`^${sessionId}$`);
 const panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
@@ -18,6 +25,30 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
   const opencode = httpHost(upstream, token, fetch);
+  function wake(sessionID, text, description, id) {
+    return opencode.session.synthetic({ sessionID, text, description, ...(id ? { id } : {}), delivery: "queue", resume: true },
+      { signal: AbortSignal.timeout(5000) });
+  }
+  async function approveDraft(session, command) {
+    const state = api.read(session);
+    const criterion = state.record?.criteria.find(item => item.id === command.id);
+    requireThat(criterion?.draft && criterion.revision === command.criterionRevision && criterion.state !== "retired",
+      "The draft approval has changed. Review the current draft.", "stale");
+    if (criterion.draft.state === "pending") {
+      api.update(session, { op: "approve-draft", id: criterion.id, criterionRevision: criterion.revision,
+        expectedRevision: state.record.revision, reason: "Approved the displayed draft and destination in the panel." }, "user");
+    } else if (criterion.draft.state !== "approved") {
+      return state;
+    }
+    const key = JSON.stringify([session, criterion.id, criterion.revision]);
+    const id = `msg_${createHash("sha256").update(`completion-draft:${key}`).digest("hex")}`;
+    try {
+      await wake(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill.`, "Completion: approved draft", id);
+    } catch {
+      throw new CompletionError("wake", "Approval was saved, but the session could not be notified. Use Resume send to notify it again.");
+    }
+    return api.read(session);
+  }
   // Enabling continuation on an idle session starts the first follow-up instead of waiting for a turn.
   function start(session) {
     void continueSession({ store }, opencode, session, AbortSignal.timeout(10_000), { start: true }).catch(error =>
@@ -63,9 +94,18 @@ export function createService({ token, upstream, store, fetch = globalThis.fetch
         headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),
       });
       if (target.status === 404) return json(404, { error: "This session is not available on the connected OpenCode server." });
-      if (!target.ok || (await target.json()).data?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
+      const verified = target.ok ? (await target.json()).data : null;
+      if (verified?.id !== session) return json(502, { error: "Could not verify the OpenCode session." });
       if (history) return json(200, api.history(session));
       if (command) {
+        if (command.op === "shortcut" || command.op === "approve-draft") {
+          requireThat(verified.time?.archived === undefined, "Unarchive this session before sending it a command.");
+          if (command.op === "approve-draft") return json(200, { ...await approveDraft(session, command), capabilities: CAPABILITIES });
+          const shortcut = shortcuts.find(item => item.id === command.id);
+          requireThat(shortcut, "Unknown session shortcut.");
+          await wake(session, shortcut.text, shortcut.label);
+          return json(200, { ...api.read(session), capabilities: CAPABILITIES });
+        }
         const result = api.update(session, command, "user");
         if (command.op === "automatic" && command.enabled === true) start(session);
         return json(200, { ...result, capabilities: CAPABILITIES });

@@ -321,12 +321,14 @@ function transition(previous, input, actor, now) {
       requireThat(!old || active(old) && (user || !old.protected), "Criterion is retired or protected by a user decision.");
       const statement = text(input.statement, "criterion statement");
       oneOf(CHECKS, input.check, "check");
+      requireThat(!old?.draft || input.check === "manual", "A draft approval requires a manual criterion.");
       const group = input.group === void 0 ? old?.group ?? null : input.group === null ? null : one(record.groups, input.group).id;
       const references = refs(input.refs ?? old?.refs ?? [], record.sources);
       const local = input.local ?? old?.local ?? !references.length;
       requireThat(typeof local === "boolean" && (local || references.length), "Criterion requires a source or local ask.");
       requireThat(user || !old?.local || local, "The agent cannot remove a direct request through a criterion edit.");
       const material = Boolean(old && (input.material || input.check !== old.check || input.material !== false && statement !== old.statement));
+      requireThat(!material || !old?.draft || old.draft.state === "pending", "An approved draft cannot be edited.");
       const state = material ? "open" : old?.state ?? "open";
       const defaultNext = input.check === "manual" ? { kind: "user", unblock: "Record the manual decision." } : { kind: "agent" };
       const assignment = input.next || !old || material ? next(input.next ?? defaultNext, old?.next, now) : old.next;
@@ -358,6 +360,59 @@ function transition(previous, input, actor, now) {
       else record.criteria.push(current);
       break;
     }
+    case "draft": {
+      const criterion = one(record.criteria, input.id);
+      requireThat(active(criterion) && criterion.check === "manual" && unresolved(criterion) && (!criterion.draft || criterion.draft.state === "pending"), "Only a pending manual approval can receive a draft.");
+      requireThat(
+        typeof input.draftText === "string" && input.draftText.trim() && input.draftText.length <= 16e3,
+        "Provide the full draft (up to 16000 characters)."
+      );
+      const target = link(input.url);
+      if (criterion.draft?.target === target && criterion.draft.text === input.draftText) break;
+      criterion.draft = { target, text: input.draftText, state: "pending" };
+      criterion.revision++;
+      criterion.state = "blocked";
+      criterion.recheck = false;
+      criterion.next = next({ kind: "user", unblock: "Approve the exact draft and destination." }, criterion.next, now);
+      break;
+    }
+    case "approve-draft":
+    case "claim-draft":
+    case "finish-draft": {
+      const criterion = one(record.criteria, input.id);
+      const draft = criterion.draft;
+      requireThat(
+        active(criterion) && draft && input.criterionRevision === criterion.revision,
+        "The draft approval has changed. Review the current draft.",
+        "stale"
+      );
+      if (op === "approve-draft") {
+        const decision = user ? null : text(input.userDecision, "user decision");
+        requireThat(draft.state === "pending" && unresolved(criterion), "The draft is no longer awaiting approval.");
+        draft.state = "approved";
+        draft.approval = { at: now, ...decision ? { decision } : {} };
+        criterion.next = next({ kind: "agent" }, criterion.next, now);
+        criterion.state = "open";
+        criterion.protected = true;
+      } else if (op === "claim-draft") {
+        requireThat(who.kind === "agent" && draft.state === "approved", "The draft is not available to send.");
+        draft.state = "sending";
+      } else {
+        requireThat(who.kind === "agent" && draft.state === "sending", "The draft is not being sent.");
+        if (input.url) {
+          draft.url = link(input.url);
+          draft.state = "posted";
+          criterion.verdict = { result: "met", evidence: reason, url: draft.url, actor, criterionRevision: criterion.revision, at: now };
+          criterion.state = "met";
+        } else {
+          draft.error = text(input.evidence, "send error");
+          draft.state = "failed";
+          criterion.next = next({ kind: "user", unblock: "Decide how to proceed after the send failure." }, criterion.next, now);
+          criterion.state = "blocked";
+        }
+      }
+      break;
+    }
     case "wait":
     case "recheck":
     case "withdraw":
@@ -365,6 +420,10 @@ function transition(previous, input, actor, now) {
     case "verdict": {
       const criterion = one(record.criteria, input.id);
       requireThat(active(criterion), "Criterion is retired.");
+      requireThat(
+        !criterion.draft || op === "wait" || op === "withdraw" || op === "retire" || op === "verdict" && input.result === "waived" && ["pending", "failed"].includes(criterion.draft.state),
+        "Use the draft approval and delivery operations for this criterion."
+      );
       const decision = op === "verdict" && input.userDecision !== void 0 ? text(input.userDecision, "user decision") : null;
       requireThat(!decision || criterion.check === "manual", "A user decision applies only to a manual criterion.");
       const decided = user || decision !== null;
@@ -486,7 +545,11 @@ var AGENT_OPERATIONS = [
   "move",
   "verdict",
   "outcome",
-  "reopen"
+  "reopen",
+  "draft",
+  "approve-draft",
+  "claim-draft",
+  "finish-draft"
 ];
 var reference = {
   ...object,
@@ -544,7 +607,8 @@ var TOOL_SPECS = [
       userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string,
       anchor: string,
-      replacements: strings
+      replacements: strings,
+      draftText: { ...string, description: "Op draft: attach the exact full text to a pending manual criterion, with url as the exact posting destination. Op approve-draft needs the user's exact chat approval as userDecision; the panel can approve directly. Before sending, claim-draft with the approved criterionRevision; only send after a successful claim. Use finish-draft with the verified post url or with evidence describing the send error." }
     } }
   }
 ];
@@ -919,7 +983,7 @@ var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active"
 var DELETED = "session.deleted";
 var SUCCEEDED = "session.execution.succeeded";
 var shared;
-var VERSION = true ? "0.11.0" : null;
+var VERSION = true ? "0.12.0" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
 function open() {
   if (!shared) {
