@@ -57,6 +57,23 @@ test("sessions update only writable labels, including group labels", () => {
   assert.deepEqual(r.groups[0].labels, []);
 });
 
+test("agents can maintain session labels without taking over consumer labels", () => {
+  const label = { op: "label", namespace: "session", id: "project", value: "Example Project" };
+  let r = apply(initial(), label);
+  assert.deepEqual(r.labels, [{ namespace: "session", id: "project", value: "Example Project" }]);
+  assert.equal(apply(r, label).revision, r.revision);
+  assert.throws(() => apply(r, label, "consumer:session"), /not writable/);
+  assert.throws(() => apply(r, { op: "seed", writable: ["project"] }, "consumer:session"), /reserved/);
+  r = apply(r, { ...label, value: null });
+  assert.deepEqual(r.labels, []);
+
+  r.namespaces = { session: { writable: ["owner"] } };
+  assert.throws(() => apply(r, label), /not writable/);
+  r = apply(r, { op: "seed", labels: { project: "Legacy Project" } }, "consumer:session");
+  assert.equal(r.labels[0].value, "Legacy Project");
+  assert.equal(apply(r, { ...label, id: "owner", value: "alex" }).labels.find(l => l.id === "owner").value, "alex");
+});
+
 test("deadlines are derived on read and make overdue work actionable", () => {
   let r = apply(initial(), { op: "automatic", enabled: true }, "user");
   r = apply(r, { op: "criterion", id: "reply", statement: "Reply to the customer", check: "judgment", dueAt: "2026-01-15T00:00:00+01:00",

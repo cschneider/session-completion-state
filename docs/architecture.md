@@ -530,6 +530,11 @@ Seeding twice with the same content changes nothing.
 
 ### Labels
 
+The `session` namespace is reserved for labels maintained by the session agent and user. These
+labels are available on any record without consumer seeding and use the same revision checks,
+history, and selectors as consumer labels. Records with an existing consumer-owned `session`
+namespace preserve that namespace's ownership and writable keys.
+
 A namespace belongs to the consumer that first seeds it. The consumer declares which of its
 keys the session may update. A session updates them as the work changes, for example when
 responsibility for an item moves to another person, with the same revision checks and

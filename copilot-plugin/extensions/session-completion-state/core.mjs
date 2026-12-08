@@ -202,6 +202,8 @@ function detach(record, source, keep) {
   }
 }
 
+const sessionLabelNamespace = "session";
+
 export function transition(previous, input, actor, now) {
   requireThat(input && typeof input === "object", "Expected a command.");
   const who = role(actor);
@@ -215,6 +217,8 @@ export function transition(previous, input, actor, now) {
     case "seed": {
       requireThat(who.kind === "consumer", "Only a consumer can seed a record.");
       const namespace = who.name;
+      requireThat(namespace !== sessionLabelNamespace || Object.hasOwn(record.namespaces ?? {}, namespace),
+        "This namespace is reserved for session labels.");
       record.namespaces ??= {};
       record.namespaces[namespace] = { writable: input.writable === undefined
         ? record.namespaces[namespace]?.writable ?? [] : [...new Set(list(input.writable, "writable keys").map(id))].sort() };
@@ -278,7 +282,9 @@ export function transition(previous, input, actor, now) {
       const namespace = id(input.namespace);
       const key = id(input.id);
       const writable = record.namespaces?.[namespace]?.writable ?? [];
-      requireThat(user || (who.kind === "consumer" && who.name === namespace) || (who.kind === "agent" && writable.includes(key)),
+      const sessionLabel = namespace === sessionLabelNamespace && !Object.hasOwn(record.namespaces ?? {}, namespace);
+      requireThat(user || (who.kind === "consumer" && who.name === namespace && !sessionLabel) ||
+        (who.kind === "agent" && (sessionLabel || writable.includes(key))),
         "This label is not writable by this actor.");
       const target = input.group ? one(record.groups, input.group) : record;
       target.labels = setLabel(target.labels ?? [], namespace, key, input.value === null ? null : input.value);

@@ -223,6 +223,7 @@ function detach(record, source, keep) {
     }
   }
 }
+var sessionLabelNamespace = "session";
 function transition(previous, input, actor, now) {
   requireThat(input && typeof input === "object", "Expected a command.");
   const who = role(actor);
@@ -238,6 +239,10 @@ function transition(previous, input, actor, now) {
     case "seed": {
       requireThat(who.kind === "consumer", "Only a consumer can seed a record.");
       const namespace = who.name;
+      requireThat(
+        namespace !== sessionLabelNamespace || Object.hasOwn(record.namespaces ?? {}, namespace),
+        "This namespace is reserved for session labels."
+      );
       record.namespaces ??= {};
       record.namespaces[namespace] = { writable: input.writable === void 0 ? record.namespaces[namespace]?.writable ?? [] : [...new Set(list(input.writable, "writable keys").map(id))].sort() };
       if (input.labels !== void 0) {
@@ -301,8 +306,9 @@ function transition(previous, input, actor, now) {
       const namespace = id(input.namespace);
       const key = id(input.id);
       const writable = record.namespaces?.[namespace]?.writable ?? [];
+      const sessionLabel = namespace === sessionLabelNamespace && !Object.hasOwn(record.namespaces ?? {}, namespace);
       requireThat(
-        user || who.kind === "consumer" && who.name === namespace || who.kind === "agent" && writable.includes(key),
+        user || who.kind === "consumer" && who.name === namespace && !sessionLabel || who.kind === "agent" && (sessionLabel || writable.includes(key)),
         "This label is not writable by this actor."
       );
       const target = input.group ? one(record.groups, input.group) : record;
@@ -496,7 +502,7 @@ var TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value), a criterion's deadline with dueAt, and consumer labels with label where the record's namespaces allow it.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value) and a criterion's deadline with dueAt. Use op label with namespace session for session labels, or a consumer namespace for keys it permits the agent to write.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 },
       op: { ...string, enum: AGENT_OPERATIONS },
