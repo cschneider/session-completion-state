@@ -68,6 +68,7 @@ const manifest = {
       panel: { id: "session-completion-state", name: "Completion", icon: "checkbox-circle-line", entry: "panel/index.html", mobile: true },
       page: { entry: "overview/index.html", title: "Completion overview", mobile: true },
       capabilities: ["sessions"],
+      sessionControl: {},
       service: { entry: "service/main.mjs", runtime: "host", provides: ["opencode"] },
     },
   },

@@ -1,5 +1,198 @@
+// node_modules/@openchamber/sdk/dist/scrollbar-style.js
+var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
+var GUEST_SCROLLBAR_CSS = `
+:root {
+  /* Quiet at rest like the app's own thumbs; hover gives a clear grab target. */
+  --oc-scrollbar-thumb: color-mix(in srgb, var(--oc-muted, currentColor) 18%, transparent);
+  --oc-scrollbar-thumb-hover: color-mix(in srgb, var(--oc-muted, currentColor) 36%, transparent);
+  scrollbar-gutter: stable;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:hover, [${GUEST_SCROLLING_ATTRIBUTE}] {
+  scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+}
+/* Chromium's standard scrollbar properties otherwise override its pseudo-elements. */
+@supports selector(::-webkit-scrollbar) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-width: auto; scrollbar-color: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+  :hover::-webkit-scrollbar-thumb, [${GUEST_SCROLLING_ATTRIBUTE}]::-webkit-scrollbar-thumb { background: var(--oc-scrollbar-thumb); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--oc-scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+}
+@media (forced-colors: active) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-color: auto; }
+  ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-thumb:hover { background: CanvasText; }
+}
+`;
+function installGuestScrollbarActivity(doc) {
+  const root = doc.documentElement;
+  if (root.hasAttribute("data-oc-scrollbar-activity"))
+    return;
+  root.setAttribute("data-oc-scrollbar-activity", "");
+  const timers = /* @__PURE__ */ new WeakMap();
+  doc.addEventListener("scroll", (event) => {
+    const target = event.target === doc ? root : event.target;
+    if (!(target instanceof Element))
+      return;
+    if (!target.hasAttribute("data-oc-scrolling"))
+      target.setAttribute("data-oc-scrolling", "");
+    const pending = timers.get(target);
+    if (pending !== void 0)
+      clearTimeout(pending);
+    timers.set(target, setTimeout(() => {
+      timers.delete(target);
+      target.removeAttribute("data-oc-scrolling");
+    }, 1e3));
+  }, { capture: true, passive: true });
+}
+var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
+
+// node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
+var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
+var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
+
+// node_modules/@openchamber/sdk/dist/session-events.js
+var GUEST_SESSION_EVENT_TYPES = [
+  "turn-finished",
+  "turn-failed",
+  "permission-asked",
+  "question-asked",
+  "turn-started",
+  "session-created",
+  "session-archived",
+  "session-deleted"
+];
+var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
+var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+
+// node_modules/@openchamber/sdk/dist/service-host.js
+var SERVICE_HOST_PATH = "/service/call";
+var OPENCHAMBER_HOST_CALLBACK_URL_ENV = "OPENCHAMBER_HOST_CALLBACK_URL";
+var SERVICE_HOST_TIMEOUT_MS = 3e4;
+var SERVICE_SCHEDULE_IDLE_MS = 10 * 6e4;
+var MENTIONS_IDLE_MS = 10 * 6e4;
+var ServiceHostError = class extends Error {
+  code;
+  status;
+  constructor(message, code, status) {
+    super(message);
+    this.name = "ServiceHostError";
+    this.code = code;
+    this.status = status;
+  }
+};
+var createServiceHost = ({ env }) => {
+  const call = async (method, input) => {
+    const base = env[OPENCHAMBER_HOST_CALLBACK_URL_ENV];
+    const token = env.OPENCHAMBER_SERVICE_TOKEN;
+    if (!base || !token)
+      throw new ServiceHostError("This service was not started by OpenChamber.", "HOST_UNAVAILABLE", 0);
+    let response;
+    try {
+      response = await fetch(`${base.replace(/\/+$/, "")}${SERVICE_HOST_PATH}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method, input }),
+        signal: AbortSignal.timeout(SERVICE_HOST_TIMEOUT_MS)
+      });
+    } catch {
+      throw new ServiceHostError("OpenChamber did not answer.", "HOST_UNAVAILABLE", 0);
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.result !== void 0)
+      return body.result;
+    throw new ServiceHostError(body?.error?.message ?? `OpenChamber answered HTTP ${response.status}.`, body?.error?.code ?? "HOST_UNAVAILABLE", response.status);
+  };
+  return {
+    sessions: {
+      start: (input) => call("sessions.start", input),
+      send: (sessionId2, prompt) => call("sessions.send", { sessionId: sessionId2, prompt }),
+      retry: (sessionId2) => call("sessions.retry", { sessionId: sessionId2 }),
+      status: (sessionId2) => call("sessions.status", { sessionId: sessionId2 }),
+      lastReply: (sessionId2) => call("sessions.lastReply", { sessionId: sessionId2 }),
+      stop: (sessionId2) => call("sessions.stop", { sessionId: sessionId2 }),
+      answerPermission: (sessionId2, requestId, answer) => call("sessions.answerPermission", { sessionId: sessionId2, requestId, ...answer }),
+      answerForm: (sessionId2, formId, values, message) => call("sessions.answerForm", { sessionId: sessionId2, formId, values, ...message === void 0 ? {} : { message } })
+    },
+    setInstructions: (directory, text2) => call("instructions.set", { directory, text: text2 }),
+    emit: (topic, data) => call("panels.emit", { topic, data }),
+    readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark })
+  };
+};
+
+// node_modules/@openchamber/sdk/dist/contract.js
+var GUEST_FILE_STAT_KINDS = ["file", "directory", "other", "missing"];
+var GUEST_GENERATE_LATE_KEEP_MS = 60 * 6e4;
+var HOST_REQUEST_ERROR_CODES = [
+  "HOST_UNAVAILABLE",
+  "HOST_TIMEOUT",
+  "HOST_REJECTED",
+  "DISCONNECTED",
+  "DISABLED",
+  "BAD_PATH",
+  "NO_INTEGRATION",
+  "NO_SERVICE",
+  "SERVICE_FAILED",
+  "REQUEST_FAILED",
+  "RESPONSE_TOO_LARGE",
+  "NO_SESSION",
+  "SESSION_BUSY",
+  "NOT_GRANTED",
+  "NO_DIRECTORY",
+  "NOT_FOUND",
+  "FILE_TOO_LARGE",
+  "DENIED",
+  "NO_MODEL",
+  "MODEL_FAILED",
+  "UNSUPPORTED"
+];
+var SERVICE_STATUS_VALUES = ["stopped", "starting", "ready", "failed"];
+var hostRequestErrorCodeSet = new Set(HOST_REQUEST_ERROR_CODES);
+var serviceStatusSet = new Set(SERVICE_STATUS_VALUES);
+var fileStatKindSet = new Set(GUEST_FILE_STAT_KINDS);
+
+// node_modules/@openchamber/sdk/dist/service-providers.js
+var BROWSER_CONTROL_ACTIONS = [
+  "browser.open",
+  "browser.snapshot",
+  "browser.click",
+  "browser.type",
+  "browser.select",
+  "browser.scroll",
+  "browser.back",
+  "browser.forward",
+  "browser.inspect",
+  "browser.capture",
+  "browser.resize",
+  "browser.close"
+];
+var BROWSER_PROVIDER_IDLE_MS = 10 * 6e4;
+var CONTROL_ACTIONS = new Set(BROWSER_CONTROL_ACTIONS);
+var SOURCE_CONTROL_PROVIDER_IDLE_MS = 10 * 6e4;
+var NOTIFICATIONS_PROVIDER_IDLE_MS = 10 * 6e4;
+var TRACKER_PROVIDER_IDLE_MS = 10 * 6e4;
+var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
+
+// node_modules/@openchamber/sdk/dist/service-surface.js
+var SURFACE_CONTROLLERS = ["none", "agent", "user"];
+var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+
 // openchamber/service.mjs
-import { createHash as createHash2, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 // .github/extensions/completion/core.mjs
@@ -919,9 +1112,6 @@ function openStore(path) {
   };
 }
 
-// opencode/continuation.mjs
-import { createHash } from "node:crypto";
-
 // .github/extensions/completion/stop.mjs
 function stopPolicy(record, run, limit = 4, now) {
   if (!record?.automatic || record.outcome) return { kind: "allow" };
@@ -934,52 +1124,6 @@ function stopPolicy(record, run, limit = 4, now) {
   const fingerprint = JSON.stringify(current.map((c) => [c.id, c.state, c.recheck]).sort());
   if (run.seen.includes(fingerprint)) return { kind: "stalled" };
   return { kind: "block", fingerprint, reason: ready ? "Criteria are settled. Read the completion record and record the outcome before stopping." : "Read the completion record. Advance any criterion that can proceed within existing permissions, then record evidence or the exact external blocker. Do not retry a blocked action without new input." };
-}
-
-// opencode/continuation.mjs
-async function continueSession(state, host, sessionID, signal, { start = false } = {}) {
-  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
-  const messages = await host.session.context({ sessionID }, options);
-  const idle = messages.at(-1);
-  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
-  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
-  if (!input) return;
-  const seen = !start && input.type === "synthetic" ? input.metadata?.completionContinuation : void 0;
-  const run = { count: seen?.length ?? 0, seen: seen ?? [] };
-  const session = await host.session.get({ sessionID }, options);
-  if (session.id !== sessionID || session.time.archived !== void 0 || session.outcome !== "succeeded") return;
-  const result = stopPolicy(state.store.read(sessionID), run);
-  if (result.kind !== "block") return;
-  const key = `completion:${start ? "start:" : ""}${sessionID}:${idle.id}`;
-  const id2 = `msg_${createHash("sha256").update(key).digest("hex")}`;
-  await host.session.synthetic({
-    sessionID,
-    id: id2,
-    text: result.reason,
-    description: "Completion continuation",
-    metadata: { completionContinuation: [...run.seen, result.fingerprint] },
-    delivery: "queue",
-    resume: true
-  }, options);
-}
-function httpHost(upstream, token, fetch = globalThis.fetch) {
-  async function call(path, { signal }, body) {
-    const response = await fetch(new URL(path, upstream), {
-      method: body ? "POST" : "GET",
-      redirect: "error",
-      signal,
-      headers: { authorization: `Bearer ${token}`, ...body ? { "content-type": "application/json" } : {} },
-      ...body ? { body: JSON.stringify(body) } : {}
-    });
-    if (!response.ok) throw new Error(`OpenCode returned ${response.status}`);
-    return (await response.json()).data;
-  }
-  const route = (sessionID) => `/api/session/${encodeURIComponent(sessionID)}`;
-  return { session: {
-    context: ({ sessionID }, options) => call(`${route(sessionID)}/context`, options),
-    get: ({ sessionID }, options) => call(route(sessionID), options),
-    synthetic: ({ sessionID, ...message }, options) => call(`${route(sessionID)}/synthetic`, options, message)
-  } };
 }
 
 // openchamber/service.mjs
@@ -995,16 +1139,10 @@ var sessionId = "ses[\\w-]{1,160}";
 var sessionPattern = new RegExp(`^${sessionId}$`);
 var panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
 var overviewLimit = 500;
-function createService({ token, upstream, store, fetch = globalThis.fetch }) {
+function createService({ token, upstream, store, sessions, fetch: fetch2 = globalThis.fetch }) {
   const credential = Buffer.from(`Bearer ${token}`);
   const api = sessionApi(store);
-  const opencode = httpHost(upstream, token, fetch);
-  function wake(sessionID, text2, description, id2) {
-    return opencode.session.synthetic(
-      { sessionID, text: text2, description, ...id2 ? { id: id2 } : {}, delivery: "queue", resume: true },
-      { signal: AbortSignal.timeout(5e3) }
-    );
-  }
+  const wakeups = /* @__PURE__ */ new Map();
   async function approveDraft(session, command) {
     const state = api.read(session);
     const criterion = state.record?.criteria.find((item) => item.id === command.id);
@@ -1025,16 +1163,22 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
       return state;
     }
     const key = JSON.stringify([session, criterion.id, criterion.revision]);
-    const id2 = `msg_${createHash2("sha256").update(`completion-draft:${key}`).digest("hex")}`;
+    let wake = wakeups.get(key);
+    if (!wake) {
+      wake = sessions.send(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill. No further chat approval is needed.`).finally(() => wakeups.delete(key));
+      wakeups.set(key, wake);
+    }
     try {
-      await wake(session, `The user approved draft ${JSON.stringify(criterion.id)} at criterion revision ${criterion.revision} in the Completion panel. Read the record and follow the draft delivery procedure in the completion-criteria skill.`, "Completion: approved draft", id2);
+      await wake;
     } catch {
       throw new CompletionError("wake", "Approval was saved, but the session could not be notified. Use Resume send to notify it again.");
     }
     return api.read(session);
   }
-  function start(session) {
-    void continueSession({ store }, opencode, session, AbortSignal.timeout(1e4), { start: true }).catch((error) => process.emitWarning("Completion could not start an OpenCode continuation: " + error.name));
+  async function start(session) {
+    if ((await sessions.status(session)).status !== "idle") return;
+    const result = stopPolicy(store.read(session), { count: 0, seen: [] });
+    if (result.kind === "block") await sessions.send(session, result.reason);
   }
   async function body(request, limit = 65536) {
     const chunks = [];
@@ -1058,20 +1202,20 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
     if (request.method === "GET" && url.pathname === "/health") return json(200, { ok: true });
     try {
       if (request.method === "POST" && url.pathname === "/overview") {
-        const { sessions } = await body(request, 96 * 1024) ?? {};
+        const { sessions: sessions2 } = await body(request, 96 * 1024) ?? {};
         requireThat(
-          Array.isArray(sessions) && sessions.length <= overviewLimit && sessions.every((id2) => typeof id2 === "string" && sessionPattern.test(id2)),
+          Array.isArray(sessions2) && sessions2.length <= overviewLimit && sessions2.every((id2) => typeof id2 === "string" && sessionPattern.test(id2)),
           `Expected a sessions array of at most ${overviewLimit} session IDs.`
         );
         const now = (/* @__PURE__ */ new Date()).toISOString();
-        const views = [...new Set(sessions)].map((id2) => store.view(id2, now));
+        const views = [...new Set(sessions2)].map((id2) => store.view(id2, now));
         return json(200, { records: ownRecords(views, "opencode") });
       }
       const route = panelRoute.exec(url.pathname);
       if (!route || request.method !== "GET" && !(request.method === "POST" && !route[2])) return json(404, { error: "Unknown Completion request" });
       const [, session, history] = route;
       const command = request.method === "POST" ? await body(request) : void 0;
-      const target = await fetch(new URL(`/api/session/${session}`, upstream), {
+      const target = await fetch2(new URL(`/api/session/${session}`, upstream), {
         headers: { authorization: `Bearer ${token}` },
         redirect: "error",
         signal: AbortSignal.timeout(5e3)
@@ -1086,11 +1230,17 @@ function createService({ token, upstream, store, fetch = globalThis.fetch }) {
           if (command.op === "approve-draft") return json(200, { ...await approveDraft(session, command), capabilities: CAPABILITIES });
           const shortcut = shortcuts.find((item) => item.id === command.id);
           requireThat(shortcut, "Unknown session shortcut.");
-          await wake(session, shortcut.text, shortcut.label);
+          try {
+            await sessions.send(session, shortcut.text);
+          } catch {
+            throw new CompletionError("wake", `OpenChamber could not send ${shortcut.label}.`);
+          }
           return json(200, { ...api.read(session), capabilities: CAPABILITIES });
         }
         const result = api.update(session, command, "user");
-        if (command.op === "automatic" && command.enabled === true) start(session);
+        if (command.op === "automatic" && command.enabled === true && verified.time?.archived === void 0 && verified.outcome === "succeeded") {
+          void start(session).catch((error) => process.emitWarning("Completion could not start an OpenChamber continuation: " + error.name));
+        }
         return json(200, { ...result, capabilities: CAPABILITIES });
       }
       return json(200, { ...api.read(session), capabilities: CAPABILITIES });
@@ -1105,7 +1255,8 @@ if (process.env.OPENCHAMBER_SERVICE_TOKEN) {
   const upstream = process.env.OPENCHAMBER_OPENCODE_URL;
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   if (!upstream || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("OpenChamber service configuration is unavailable");
-  createService({ token, upstream, store: openStore(databasePath()) }).listen(port, "127.0.0.1");
+  const { sessions } = createServiceHost({ env: process.env });
+  createService({ token, upstream, store: openStore(databasePath()), sessions }).listen(port, "127.0.0.1");
 }
 export {
   CAPABILITIES,
