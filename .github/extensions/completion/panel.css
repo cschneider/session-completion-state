@@ -13,8 +13,7 @@
 body { margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui), sans-serif; }
 main { margin: auto; max-width: 760px; padding: 18px clamp(12px, 4vw, 32px); }
 header, .row, summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-#shortcuts { justify-content: flex-start; }
-#shortcuts[hidden], .criterion:not(.expanded) .draft-action { display: none; }
+.criterion:not(.expanded) .draft-action { display: none; }
 h1 { font-size: 16px; margin: 0 0 8px; }
 h2 { font-size: 16px; }
 h2, p { margin: 0 0 6px; overflow-wrap: anywhere; }
@@ -25,6 +24,9 @@ small, label { color: var(--muted); }
 .session-goal h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .session-goal p { margin: 0; }
 .session-goal .muted { color: var(--muted); }
+.quick-actions { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.quick-actions h2 { font-size: 12px; color: var(--muted); }
+.quick-actions .row { justify-content: flex-start; }
 .record-metadata { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; margin: 10px 0 0; }
 .record-metadata dt { color: var(--muted); font-size: 12px; }
 .record-metadata dd { margin: 0; overflow-wrap: anywhere; }
