@@ -122,7 +122,8 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     await page.goto("http://panel.test/?draft");
     const frame = page.frameLocator("iframe");
     const actions = frame.getByRole("group", { name: "Quick Actions" });
-    assert.equal(await actions.evaluate(el => el.previousElementSibling?.querySelector("h2")?.textContent), "Session goal");
+    assert.equal(await actions.evaluate(el => el.previousElementSibling?.id), "overview");
+    assert.equal(await actions.evaluate(el => el.nextElementSibling?.querySelector("h2")?.textContent), "Needs action");
     await actions.getByRole("button", { name: "Status" }).click();
     const approve = frame.getByRole("button", { name: "Approve and send" });
     assert.equal(await approve.isVisible(), false);
