@@ -225,6 +225,32 @@ function labelLine(labels) {
   return node("small", labels.map(l => `${l.namespace}/${l.id}: ${l.value}`).join(" · "), "labels");
 }
 
+function appendRecordMetadata(container, labels, sources) {
+  const metadata = node("dl", "", "record-metadata");
+  if (labels.length) {
+    const chips = node("dd", "", "record-labels");
+    for (const { namespace, id, value } of labels) {
+      const chip = node("span", "", "record-label");
+      const name = id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
+      chip.title = `${namespace}/${id}`;
+      chip.append(node("small", name), node("span", value));
+      chips.append(chip);
+    }
+    metadata.append(node("dt", "Labels"), chips);
+  }
+  if (sources.length) {
+    const links = node("dd", "", "record-sources");
+    const kinds = { conversation: "Conversation", "work-item": "Work item", document: "Document" };
+    for (const source of sources) {
+      const line = node("div");
+      line.append(evidenceLink(source.url, source.ask), node("small", kinds[source.kind] ?? "Goal source"));
+      links.append(line);
+    }
+    metadata.append(node("dt", "Sources"), links);
+  }
+  if (metadata.childElementCount) container.append(metadata);
+}
+
 function rowFocus() {
   const active = document.activeElement;
   const criterion = active?.closest(".criterion");
@@ -324,10 +350,11 @@ function render() {
   if (summary.ready && !record.outcome) $("overview").append(node("p", "Criteria are settled. No outcome has been recorded."));
   if (summary.overdue?.length) $("overview").append(node("p", `${summary.overdue.length} overdue criterion(s).`, "wait"));
   if (record.guidance) $("overview").append(node("small", `Guidance from ${record.guidance.consumer}: ${record.guidance.ref}`));
-  if (record.labels?.length) $("overview").append(labelLine(record.labels));
+  const sources = record.sources.filter(source => !source.removed);
+  appendRecordMetadata($("overview"), record.labels ?? [], sources);
   renderCriteria(record, summary, open);
   restoreRowFocus(focus);
-  for (const source of record.sources.filter(s => !s.removed)) {
+  for (const source of sources) {
     const el = node("div", "", "row");
     el.append(evidenceLink(source.url, source.ask), source.scopeNote ? ` · ${source.scopeNote}` : "",
       source.identity ? node("small", source.identity) : "");
