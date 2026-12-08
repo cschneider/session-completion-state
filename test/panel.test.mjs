@@ -121,7 +121,9 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
   await t.test("Session shortcuts and draft approvals send without opening the edit dialog", async () => {
     await page.goto("http://panel.test/?draft");
     const frame = page.frameLocator("iframe");
-    await frame.getByRole("group", { name: "Session commands" }).getByRole("button", { name: "Status" }).click();
+    const actions = frame.getByRole("group", { name: "Quick Actions" });
+    assert.equal(await actions.evaluate(el => el.previousElementSibling?.querySelector("h2")?.textContent), "Session goal");
+    await actions.getByRole("button", { name: "Status" }).click();
     const approve = frame.getByRole("button", { name: "Approve and send" });
     assert.equal(await approve.isVisible(), false);
     await frame.getByRole("button", { name: "Verify the change" }).click();

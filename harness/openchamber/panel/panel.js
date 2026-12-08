@@ -363,15 +363,26 @@ function sessionGoal(record) {
   return criteria.length === 1 ? criteria[0].statement : "";
 }
 
+function appendQuickActions(container) {
+  const shortcuts = snapshot.capabilities?.shortcuts ?? [];
+  if (!shortcuts.length) return;
+  const group = node("section", "", "quick-actions");
+  const title = node("h2", "Quick Actions");
+  title.id = "quick-actions-title";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-labelledby", title.id);
+  const buttons = node("div", "", "row");
+  buttons.append(...shortcuts.map(({ id, label }) => button(label, event =>
+    runAction(event.currentTarget, { op: "shortcut", id }))));
+  group.append(title, buttons);
+  container.append(group);
+}
+
 function render() {
   const { record, summary } = snapshot;
   $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
   $("automatic").disabled = false;
   $("automatic").checked = record?.automatic ?? false;
-  const shortcuts = snapshot.capabilities?.shortcuts ?? [];
-  $("shortcuts").hidden = !shortcuts.length;
-  $("shortcuts").replaceChildren(...shortcuts.map(({ id, label }) => button(label, event =>
-    runAction(event.currentTarget, { op: "shortcut", id }))));
   $("overview").replaceChildren();
   const focus = rowFocus();
   const open = new Set([...$("groups").querySelectorAll(".criterion.expanded")].map(el => el.dataset.criterion));
@@ -380,12 +391,14 @@ function render() {
   sourceBody.replaceChildren();
   if (!record) {
     $("overview").append(node("p", "No completion record yet. Ask the session to track the outcomes for this work."));
+    appendQuickActions($("overview"));
     return;
   }
   const goal = sessionGoal(record);
   const goalBlock = node("div", "", "session-goal");
   goalBlock.append(node("h2", "Session goal"), node("p", goal || "No session goal recorded.", goal ? "" : "muted"));
   $("overview").append(goalBlock);
+  appendQuickActions($("overview"));
   $("overview").append(node("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
     node("p", record.outcome?.reason ?? record.status));
   if (summary.ready && !record.outcome) $("overview").append(node("p", "Criteria are settled. No outcome has been recorded."));
@@ -510,7 +523,7 @@ if (host.live) {
       $(id).open = false;
       $(id).querySelector("div").replaceChildren();
     }
-    for (const id of ["overview", "groups", "shortcuts"]) $(id).replaceChildren();
+    for (const id of ["overview", "groups"]) $(id).replaceChildren();
     message($("error"), "");
     void refresh();
   });
