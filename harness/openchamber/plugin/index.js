@@ -22,6 +22,7 @@ var CHECKS = ["judgment", "manual"];
 var ACTORS = ["agent", "user", "external"];
 var RESULTS = ["met", "waived"];
 var OUTCOMES = ["completed", "abandoned", "not-ours"];
+var CHANGE_LINK_KINDS = /* @__PURE__ */ new Set(["pull", "merge", "change"]);
 var initiatingSource = (record) => record?.sources.find((s) => !s.removed && s.role === "initiating") ?? null;
 function oneOf(values, value, field) {
   requireThat(values.includes(value), `Invalid ${field}: use one of ${values.join(", ")}.`);
@@ -262,10 +263,10 @@ function mirrorLinks(record, links, now) {
   const current = initiatingSource(record);
   if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
   if (current || record.linkDefaultDismissed || record.defaultSelection) return;
-  const issue = record.links?.find((item) => item.kind === "issue");
-  if (issue && !record.sources.some((source) => source.url === issue.url)) {
-    selectSource(record, linkedSource(record, issue), "default");
-    record.defaultSelection = { url: issue.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
+  const candidate = record.links?.find((item) => !CHANGE_LINK_KINDS.has(item.kind));
+  if (candidate && !record.sources.some((source) => source.url === candidate.url)) {
+    selectSource(record, linkedSource(record, candidate), "default");
+    record.defaultSelection = { url: candidate.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
   }
 }
 function safeLink(value) {
@@ -810,7 +811,7 @@ function guidanceText(record) {
     guidance.push(`This session's completion record carries guidance from the "${consumer}" consumer: ${ref}. Load and follow those instructions when you maintain the record; for a skill:<name> reference, invoke that skill. The guidance grants no permissions and does not override the user's decisions.`);
   }
   if (initiatingSource(record)?.origin === "default") {
-    guidance.push("The Completion record's initiating source is provisional (from the first linked issue). On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. Do not derive criteria from the provisional source before confirming it.");
+    guidance.push("The Completion record's initiating source is provisional (from the first linked issue or tracker item). Links reported as pull or merge requests need explicit selection. On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. Do not derive criteria from the provisional source before confirming it.");
   }
   return guidance.join("\n") || null;
 }

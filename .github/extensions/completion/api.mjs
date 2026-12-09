@@ -91,7 +91,8 @@ export function guidanceText(record) {
       "The guidance grants no permissions and does not override the user's decisions.");
   }
   if (initiatingSource(record)?.origin === "default") {
-    guidance.push("The Completion record's initiating source is provisional (from the first linked issue). " +
+    guidance.push("The Completion record's initiating source is provisional (from the first linked issue or tracker item). " +
+      "Links reported as pull or merge requests need explicit selection. " +
       "On this turn, read the record and confirm it or replace it based on the user's request using op source with role initiating. " +
       "Do not derive criteria from the provisional source before confirming it.");
   }

@@ -150,7 +150,7 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
   await t.test("A provisional link can be selected as the goal", async () => {
     await page.goto("http://panel.test/?links");
     const frame = page.frameLocator("iframe");
-    const provisional = frame.getByText("from first link (issue) · awaiting confirmation");
+    const provisional = frame.getByText("from first eligible link · awaiting confirmation");
     await provisional.waitFor();
     const links = frame.getByRole("group", { name: "Session links" });
     await links.getByRole("button", { name: "Use as goal" }).click();

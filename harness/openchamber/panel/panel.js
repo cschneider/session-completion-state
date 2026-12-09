@@ -687,7 +687,7 @@
     const goal = sessionGoal(record);
     const goalBlock = node2("div", "", "session-goal");
     goalBlock.append(node2("h2", "Session goal"), node2("p", goal || "No session goal recorded.", goal ? "" : "muted"));
-    if (initiatingSource(record)?.origin === "default") goalBlock.append(node2("small", "from first link (issue) \xB7 awaiting confirmation"));
+    if (initiatingSource(record)?.origin === "default") goalBlock.append(node2("small", "from first eligible link \xB7 awaiting confirmation"));
     $("overview").append(goalBlock);
     $("overview").append(
       node2("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),

@@ -388,15 +388,17 @@ preserved while it remains attached. `title` and `attachedBy` are `null` when th
 supply them. The OpenChamber v1 event payload exposes URL and kind but omits title and
 attachment authorship. The panel displays the URL when title is unavailable.
 
-- If there is no active initiating source, the first link with host `kind: "issue"` can
-  establish a provisional work-item source with `origin: "default"`, regardless of authorship.
-  Pull requests, merge requests, and other links whose reported kind is not `issue` require
-  an explicit selection. Links never create criteria; the agent must confirm or replace the
-  provisional source before using it in a criterion. The panel labels it **from first link (issue)**.
+- If there is no active initiating source, the first link whose reported kind is not `pull`,
+  `merge`, or `change` can establish a provisional work-item source with `origin: "default"`,
+  regardless of authorship. This includes issues and tracker items reported as `external`.
+  Pull and merge requests reported as change kinds require explicit selection. The event does
+  not expose the thread type of `external` links. Links never create criteria; the agent must
+  confirm or replace the provisional source before using it in a criterion. The panel labels it
+  **from first eligible link**.
 - `defaultSelection: { url, at, links: [{ url, kind }, …] }` records the selection time and the
   ordered links visible at that moment. The record and its consumer view retain the snapshot
   after confirmation, replacement or removal. A later snapshot may add or reorder links but
-  cannot displace a still-attached default, even if it shows another issue first.
+  cannot displace a still-attached default, even if it shows another eligible link first.
 - With `op: "source", role: "initiating"`, the agent can confirm a provisional source by `id`
   and scoped `ask`, promote another existing source by `id`, or select a new one with `id`,
   `kind`, `url` and `ask`. A replaced confirmed

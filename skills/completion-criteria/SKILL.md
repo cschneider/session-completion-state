@@ -26,9 +26,9 @@ skill that does not mention the record does not make it optional.
    Write the source's `ask` as what this session takes on from it, with exclusions where they
    matter. Sources have no scope: an ask that is not this session's work gets no criterion, or its
    criterion is retired with a reason.
-   A mirrored session link is context. On hosts with session links, the first link reported as
-   an issue may supply a provisional initiating source with `origin: "default"`. Pull and merge
-   requests need explicit selection. Link order does not prove who asked for the work. On your
+   A mirrored session link is context. On hosts with session links, the first linked issue or
+   tracker item may supply a provisional initiating source with `origin: "default"`. Pull and
+   merge requests need explicit selection. Link order does not prove who asked for the work. On your
    next turn, check the user's request and confirm the source with
    `op: "source", role: "initiating"`, its existing `id` and the scoped `ask`. To replace it,
    use the same operation with an existing source ID or a new `id`, `kind`, `url` and `ask`.
