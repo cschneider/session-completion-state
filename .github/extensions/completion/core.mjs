@@ -18,6 +18,7 @@ export const CHECKS = ["judgment", "manual"];
 export const ACTORS = ["agent", "user", "external"];
 export const RESULTS = ["met", "waived"];
 export const OUTCOMES = ["completed", "abandoned", "not-ours"];
+const CHANGE_LINK_KINDS = new Set(["pull", "merge", "change"]);
 export const initiatingSource = record => record?.sources.find(s => !s.removed && s.role === "initiating") ?? null;
 
 function oneOf(values, value, field) {
@@ -223,10 +224,10 @@ function mirrorLinks(record, links, now) {
   const current = initiatingSource(record);
   if (current?.origin === "default" && !mirrored.has(current.url)) clearDefault(record, current);
   if (current || record.linkDefaultDismissed || record.defaultSelection) return;
-  const issue = record.links?.find(item => item.kind === "issue");
-  if (issue && !record.sources.some(source => source.url === issue.url)) {
-    selectSource(record, linkedSource(record, issue), "default");
-    record.defaultSelection = { url: issue.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
+  const candidate = record.links?.find(item => !CHANGE_LINK_KINDS.has(item.kind));
+  if (candidate && !record.sources.some(source => source.url === candidate.url)) {
+    selectSource(record, linkedSource(record, candidate), "default");
+    record.defaultSelection = { url: candidate.url, at: now, links: record.links.map(({ url, kind }) => ({ url, kind })) };
   }
 }
 

@@ -430,7 +430,7 @@ function render() {
   const goal = sessionGoal(record);
   const goalBlock = node("div", "", "session-goal");
   goalBlock.append(node("h2", "Session goal"), node("p", goal || "No session goal recorded.", goal ? "" : "muted"));
-  if (initiatingSource(record)?.origin === "default") goalBlock.append(node("small", "from first link (issue) · awaiting confirmation"));
+  if (initiatingSource(record)?.origin === "default") goalBlock.append(node("small", "from first eligible link · awaiting confirmation"));
   $("overview").append(goalBlock);
   $("overview").append(node("h2", labels[summary.headline], summary.headline === "completed" ? "done" : ""),
     node("p", record.outcome?.reason ?? record.status));

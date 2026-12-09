@@ -24,6 +24,7 @@ test("the first issue link defaults provisionally and later snapshots cannot cha
   const store = openStore(":memory:");
   try {
     const first = { url: "https://example.test/changes/1", kind: "change" };
+    const merge = { url: "https://example.test/merge-requests/1", kind: "merge" };
     const second = { url: "https://example.test/issue/2", kind: "issue" };
     const third = { url: "https://example.test/issue/3", kind: "issue" };
     const earlier = { url: source.url, kind: "issue" };
@@ -37,12 +38,12 @@ test("the first issue link defaults provisionally and later snapshots cannot cha
 
     const updates = [];
     const unsubscribe = store.subscribe((session, revision) => updates.push([session, revision]));
-    const candidate = store.mirrorLinks("session", [first, second, third], later);
+    const candidate = store.mirrorLinks("session", [first, merge, second, third], later);
     const selected = store.view("session").initiatingSource;
     assert.equal(selected.url, second.url);
     assert.equal(selected.origin, "default");
     assert.deepEqual(candidate.criteria, []);
-    const selection = { url: second.url, at: later, links: [first, second, third] };
+    const selection = { url: second.url, at: later, links: [first, merge, second, third] };
     assert.deepEqual(store.view("session").defaultSelection, selection);
     assert.deepEqual(store.history("session").at(-1).record.defaultSelection, selection);
     const api = sessionApi(store);
@@ -505,7 +506,7 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
   }
 });
 
-test("OpenChamber defaults from an unattributed issue and accepts an explicit pull request selection", async t => {
+test("OpenChamber skips a leading pull request, defaults to an external tracker item, and accepts an explicit pull request selection", async t => {
   const store = openStore(":memory:");
   const session = "ses_linked";
   const server = createService({ token: "secret", upstream: "http://localhost", store,
@@ -520,12 +521,13 @@ test("OpenChamber defaults from an unattributed issue and accepts an explicit pu
       project: { directory: null }, linked } });
   assert.equal((await send("/session-events", {})).status, 400);
   const pull = { id: "item-1", url: "https://example.test/pulls/1", kind: "pull", number: 1 };
-  const issue = { id: "item-2", url: source.url, kind: "issue", identifier: "EX-2" };
+  const external = { id: "item-2", url: "https://tracker.example.test/browse/EX-2", kind: "external" };
+  const issue = { id: "item-3", url: source.url, kind: "issue", identifier: "EX-3" };
   assert.deepEqual(await (await event("session-created", [pull])).json(), { ok: true });
   assert.equal(store.view(session).harness, "opencode");
   assert.equal(store.view(session).initiatingSource, null);
-  assert.deepEqual(await (await event("turn-started", [pull, issue])).json(), { ok: true });
-  assert.equal(store.view(session).initiatingSource.url, issue.url);
+  assert.deepEqual(await (await event("turn-started", [pull, external, issue])).json(), { ok: true });
+  assert.equal(store.view(session).initiatingSource.url, external.url);
   assert.equal(store.view(session).initiatingSource.origin, "default");
   assert.equal(store.view(session).links[1].attachedBy, null);
   assert.equal(store.view(session).links[1].title, null);
@@ -536,7 +538,8 @@ test("OpenChamber defaults from an unattributed issue and accepts an explicit pu
   assert.deepEqual(store.view(session).links, []);
   assert.equal(store.view(session).initiatingSource.origin, "user");
   assert.equal(store.view(session).initiatingSource.url, pull.url);
-  assert.deepEqual(store.view(session).defaultSelection.links, [{ url: pull.url, kind: "pull" }, { url: issue.url, kind: "issue" }]);
+  assert.deepEqual(store.view(session).defaultSelection.links,
+    [pull, external, issue].map(({ url, kind }) => ({ url, kind })));
   assert.deepEqual(await (await event("session-deleted", [])).json(), { ok: true });
   assert.equal(store.view(session), null);
 });
