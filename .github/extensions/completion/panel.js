@@ -342,10 +342,12 @@ function renderCriteria(record, summary, open) {
     bucket.get(c.group).push({ c, view });
   }
   const sections = [
-    ["Needs action", [0, 1]], ["Waiting on others", [2]], ["Pending", [4]], ["Resolved", [3]],
+    ["Needs action by me", 0], ["Agent work", 1], ["Waiting on others", 2], ["Pending", 4], ["Resolved", 3],
   ];
-  for (const [title, orders] of sections) {
-    const count = orders.reduce((sum, order) => sum + [...buckets[order].values()].reduce((n, rows) => n + rows.length, 0), 0);
+  for (const [title, order] of sections) {
+    const bucket = buckets[order];
+    if (!bucket.size) continue;
+    const count = [...bucket.values()].reduce((n, rows) => n + rows.length, 0);
     // A long Pending section starts collapsed: it holds the work that cannot start yet.
     const collapsible = title === "Pending";
     const section = node(collapsible ? "details" : "section", "", "criterion-section");
@@ -354,19 +356,13 @@ function renderCriteria(record, summary, open) {
       section.addEventListener("toggle", () => { pendingOpen = section.open; });
       section.append(node("summary", `Pending · ${count}`));
     } else section.append(node("h2", title));
-    let groupId;
-    let body;
-    // Keep user work ahead of agent work, even if a logical group has both.
-    for (const order of orders) {
-      for (const id of [...groups.keys(), null]) {
-        for (const { c, view } of buckets[order].get(id) ?? []) {
-          if (id !== groupId) {
-            groupId = id;
-            body = id === null ? section : appendGroup(section, groups.get(id));
-            unused.delete(id);
-          }
-          body.append(criterionRow(c, record.sources, view, late.has(c.id), open.has(c.id)));
-        }
+    for (const id of [...groups.keys(), null]) {
+      const rows = bucket.get(id);
+      if (!rows) continue;
+      const body = id === null ? section : appendGroup(section, groups.get(id));
+      unused.delete(id);
+      for (const { c, view } of rows) {
+        body.append(criterionRow(c, record.sources, view, late.has(c.id), open.has(c.id)));
       }
     }
     if (section.childElementCount > 1) $("groups").append(section);

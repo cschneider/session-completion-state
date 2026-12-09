@@ -38,6 +38,13 @@ function panelHost() {
       after: ["check"], next: { kind: "agent", since: "2026-01-01" } });
     summary.pending = [{ criterion: "apply", after: ["check"], unblockedBy: [{ criterion: "check", kind: "user", name: null }] }];
   }
+  if (params.has("mixed")) {
+    const group = { id: "review", title: "Review" };
+    record.groups = [group];
+    summary.groups = [group];
+    criterion.group = group.id;
+    record.criteria.unshift({ ...criterion, id: "prepare", statement: "Prepare the change", next: { ...criterion.next, kind: "agent" } });
+  }
   if (withDraft) criterion.draft = { state: "pending", target: "https://example.com/issues/3", text: "Full draft\n\nFooter" };
   if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
@@ -157,7 +164,7 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     const frame = page.frameLocator("iframe");
     const actions = frame.getByRole("group", { name: "Quick Actions" });
     assert.equal(await actions.evaluate(el => el.previousElementSibling?.id), "sources");
-    assert.equal(await actions.evaluate(el => el.nextElementSibling?.querySelector("h2")?.textContent), "Needs action");
+    assert.equal(await actions.evaluate(el => el.nextElementSibling?.querySelector("h2")?.textContent), "Needs action by me");
     await actions.getByRole("button", { name: "Status" }).click();
     const approve = frame.getByRole("button", { name: "Approve and send" });
     assert.equal(await approve.isVisible(), false);
@@ -200,7 +207,7 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     assert.equal(await frame.getByText("Set scope").count(), 0);
   });
   await t.test("Pending criteria show their prerequisites in their own section", async () => {
-    await page.goto("http://panel.test/?pending");
+    await page.goto("http://panel.test/?pending&mixed");
     const frame = page.frameLocator("iframe");
     const pending = frame.locator("details.criterion-section");
     await pending.waitFor();
@@ -208,9 +215,14 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     assert.equal(await pending.getAttribute("open"), "");
     assert.equal(await pending.locator(".after-chip").textContent(), "after: Verify the change · You");
     assert.equal(await frame.locator(".unblocks").textContent(), "unblocks 1");
-    assert.equal(await frame.locator(".ready-count").textContent(), "Agent: 0 ready · 1 pending");
+    assert.equal(await frame.locator(".ready-count").textContent(), "Agent: 1 ready · 1 pending");
     const sections = await frame.locator(".criterion-section").evaluateAll(els => els.map(el =>
       el.querySelector(":scope > h2, :scope > summary").textContent));
-    assert.deepEqual(sections, ["Needs action", "Pending · 1"]);
+    assert.deepEqual(sections, ["Needs action by me", "Agent work", "Pending · 1"]);
+    const groups = frame.locator(".criterion-section");
+    assert.equal(await groups.nth(0).getByRole("heading", { name: "Review" }).isVisible(), true);
+    assert.equal(await groups.nth(1).getByRole("heading", { name: "Review" }).isVisible(), true);
+    assert.deepEqual(await groups.evaluateAll(els => els.map(el => [...el.querySelectorAll(".criterion-title")].map(row => row.textContent))),
+      [["Verify the change"], ["Prepare the change"], ["Apply the change"]]);
   });
 });
