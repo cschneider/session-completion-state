@@ -1580,7 +1580,8 @@
   // .github/extensions/completion/overview.mjs
   var week = 7 * 24 * 60 * 60 * 1e3;
   var columns = {
-    "needs-action": "Needs action",
+    "needs-user": "Needs action by me",
+    "needs-agent": "Agent work",
     "waiting-on-others": "Waiting on others",
     resolved: "Resolved",
     archived: "Archived with open work"
@@ -1599,7 +1600,8 @@
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
     if (view.orphaned) return "archived";
-    return view.headline === "waiting-on-others" ? "waiting-on-others" : "needs-action";
+    if (view.headline === "waiting-on-others") return "waiting-on-others";
+    return view.headline === "needs-user" ? "needs-user" : "needs-agent";
   }
   function recent(views, now = Date.now()) {
     return views.filter((view) => {
@@ -1684,11 +1686,15 @@
     const actor = view.nextActors?.find((next) => next.kind === "external");
     const waiting = actor?.unblock || actor?.name;
     const badges = [];
+    const section = classify(view);
+    if (section === "needs-user" && view.nextActors?.some((next) => next.kind === "agent" && !next.pending)) {
+      badges.push("Agent can also act");
+    }
     if (view.overdue?.length) badges.push("overdue");
     return {
       session: view.session,
       title: [info.label, title].filter(Boolean).join(" \xB7 "),
-      meta: classify(view) === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
+      meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
       source: info.type === "none" ? void 0 : facetValue("source", info.type),
       updatedAt: view.updatedAt,
       badges,
@@ -1843,7 +1849,12 @@
     const expanded = /* @__PURE__ */ new Set();
     for (const [key, encoded] of new URLSearchParams(hash)) {
       if (key === "harness") continue;
-      if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
+      if (encoded.startsWith("value:")) {
+        const value = encoded.slice(6);
+        const choices = selection[key] ??= [];
+        if (key === "state" && value === "needs-action") choices.push("needs-user", "needs-agent");
+        else choices.push(value);
+      }
       if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
     }
     return { selection, expanded };

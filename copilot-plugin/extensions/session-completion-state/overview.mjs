@@ -1,7 +1,8 @@
 // Project overview derived from consumer views, independent of the harness.
 const week = 7 * 24 * 60 * 60 * 1000;
 export const columns = {
-  "needs-action": "Needs action",
+  "needs-user": "Needs action by me",
+  "needs-agent": "Agent work",
   "waiting-on-others": "Waiting on others",
   resolved: "Resolved",
   archived: "Archived with open work",
@@ -21,7 +22,8 @@ export function ownRecords(views, harness) {
 export function classify(view) {
   if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
   if (view.orphaned) return "archived";
-  return view.headline === "waiting-on-others" ? "waiting-on-others" : "needs-action";
+  if (view.headline === "waiting-on-others") return "waiting-on-others";
+  return view.headline === "needs-user" ? "needs-user" : "needs-agent";
 }
 
 export function recent(views, now = Date.now()) {
@@ -97,11 +99,15 @@ export function card(view) {
   const actor = view.nextActors?.find(next => next.kind === "external");
   const waiting = actor?.unblock || actor?.name;
   const badges = [];
+  const section = classify(view);
+  if (section === "needs-user" && view.nextActors?.some(next => next.kind === "agent" && !next.pending)) {
+    badges.push("Agent can also act");
+  }
   if (view.overdue?.length) badges.push("overdue");
   return {
     session: view.session,
     title: [info.label, title].filter(Boolean).join(" · "),
-    meta: classify(view) === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
+    meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
     source: info.type === "none" ? undefined : facetValue("source", info.type),
     updatedAt: view.updatedAt,
     badges,

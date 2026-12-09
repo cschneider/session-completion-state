@@ -23,9 +23,9 @@ test("overview classification prioritizes outcomes, then orphaned records, then 
   assert.equal(classify({ orphaned: true, headline: "waiting-on-others" }), "archived");
   assert.equal(classify({ orphaned: true, headline: "needs-agent" }), "archived");
   assert.equal(classify({ outcome: null, headline: "waiting-on-others" }), "waiting-on-others");
-  for (const headline of ["needs-user", "needs-agent", undefined]) {
-    assert.equal(classify({ headline }), "needs-action");
-  }
+  assert.equal(classify({ headline: "needs-user" }), "needs-user");
+  assert.equal(classify({ headline: "needs-agent" }), "needs-agent");
+  assert.equal(classify({}), "needs-agent");
 });
 
 test("overview titles prefix the goal with the active initiating source label", () => {
@@ -92,12 +92,16 @@ test("rows show current status, external unblock or name, and outstanding work b
   assert.equal(card({ ...waiting, outcome: { kind: "completed" } }).meta, "Status");
   assert.equal(card({ status: "Current status" }).meta, "Current status");
   assert.deepEqual(card({ overdue: ["review"], orphaned: true }).badges, ["overdue"]);
+  const needsUser = { headline: "needs-user", nextActors: [{ kind: "user" }, { kind: "agent", pending: true }] };
+  assert.deepEqual(card(needsUser).badges, []);
+  assert.deepEqual(card({ ...needsUser, nextActors: [...needsUser.nextActors, { kind: "agent" }] }).badges,
+    ["Agent can also act"]);
   assert.deepEqual(card({}).badges, []);
 });
 
 const label = (id, value) => ({ namespace: "board", id, value });
 const records = [
-  { session: "ses_jira", sources: [jira], labels: [label("lane", "alpha"), label("single", "fixed")] },
+  { session: "ses_jira", sources: [jira], labels: [label("lane", "alpha"), label("single", "fixed")], headline: "needs-user" },
   { session: "ses_slack", sources: [slack], labels: [label("lane", "alpha"), label("single", "fixed")], headline: "waiting-on-others" },
   { session: "ses_pr", sources: [pr], labels: [label("lane", "beta"), label("single", "fixed")] },
   { session: "ses_local", labels: [label("single", "fixed")], outcome: { kind: "completed" } },
@@ -133,7 +137,7 @@ test("dropdowns count sources, locations, grouped labels and states, and hide wi
     { key: "board/single", values: [{ value: "fixed", count: 5 }] },
   ]);
   assert.deepEqual(result[3].groups[0].values.map(({ value, count }) => [facetValue("state", value), count]), [
-    ["Needs action", 3], ["Resolved", 1], ["Waiting on others", 1],
+    ["Agent work", 2], ["Needs action by me", 1], ["Resolved", 1], ["Waiting on others", 1],
   ]);
   assert.deepEqual(facets([{ labels: [label("lane", "alpha")] }, {}]), []);
   assert.deepEqual(facets([]), []);
@@ -154,7 +158,7 @@ test("source filter values use their display names", () => {
 test("facets count only the visible groups and retain selected zero-count choices", () => {
   const archived = { orphaned: true, sources: [pr], labels: [label("extra", "archived")] };
   const views = [records[0], records[1], records[3], archived];
-  const visibleGroups = new Set(["needs-action", "waiting-on-others"]);
+  const visibleGroups = new Set(["needs-user", "needs-agent", "waiting-on-others"]);
   const selected = { "board/extra": ["archived"] };
   const values = (menus, key) => menus.flatMap(menu => menu.groups).find(group => group.key === key)?.values;
 
@@ -168,12 +172,12 @@ test("facets count only the visible groups and retain selected zero-count choice
   visibleGroups.add("resolved");
   const resolved = facets(views, { visibleGroups, selected });
   assert.deepEqual(values(resolved, "board/single"), [{ value: "fixed", count: 3 }]);
-  assert.deepEqual(values(resolved, "state").map(choice => choice.value), ["needs-action", "resolved", "waiting-on-others"]);
+  assert.deepEqual(values(resolved, "state").map(choice => choice.value), ["needs-user", "resolved", "waiting-on-others"]);
 
   visibleGroups.add("archived");
   const expanded = facets(views, { visibleGroups, selected });
   assert.deepEqual(values(expanded, "board/extra"), [{ value: "archived", count: 1 }]);
-  assert.deepEqual(values(expanded, "state").map(choice => choice.value), ["archived", "needs-action", "resolved", "waiting-on-others"]);
+  assert.deepEqual(values(expanded, "state").map(choice => choice.value), ["archived", "needs-user", "resolved", "waiting-on-others"]);
   assert.equal(facetValue("state", "archived"), "Archived with open work");
 
   assert.deepEqual(facets(views, { visibleGroups: new Set(), selected: { state: ["archived"] } }), [
@@ -182,7 +186,8 @@ test("facets count only the visible groups and retain selected zero-count choice
 });
 
 test("filters OR within a key and AND across keys, without matching missing labels", () => {
-  assert.deepEqual(filter(records, { source: ["jira", "slack"], "board/lane": ["alpha"], state: ["needs-action"] }), [records[0]]);
+  assert.deepEqual(filter(records, { source: ["jira", "slack"], "board/lane": ["alpha"], state: ["needs-user"] }), [records[0]]);
+  assert.deepEqual(filter(records, { state: ["needs-agent"] }), [records[2], records[4]]);
   assert.deepEqual(filter(records, { "board/lane": ["alpha", "beta"], "board/single": ["fixed"] }), records.slice(0, 3));
   assert.deepEqual(filter(records, { "board/lane": ["not set"], source: [] }), [records[4]]);
   assert.deepEqual(filter(records, { where: ["C12345", "example/demo"] }), [records[1], records[2]]);
