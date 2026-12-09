@@ -541,6 +541,66 @@ test("OpenChamber defaults from an unattributed issue and accepts an explicit pu
   assert.equal(store.view(session), null);
 });
 
+test("OpenChamber wakes the selected session after saving panel verdicts", async t => {
+  const store = openStore(":memory:");
+  const session = "ses_decisions";
+  const api = sessionApi(store);
+  for (const [index, id] of ["approve", "verify"].entries()) {
+    api.update(session, { op: "criterion", id, expectedRevision: index, local: true,
+      statement: `Complete ${id}`, check: index === 0 ? "manual" : "judgment", reason: "Fixture" }, "agent");
+  }
+  const messages = [];
+  let sessionControlAvailable = true;
+  let time = {};
+  const server = createService({ token: "secret", upstream: "http://localhost", store,
+    fetch: async () => Response.json({ data: { id: session, time } }),
+    sessions: { send: async (id, text) => {
+      messages.push({ id, text, ...api.read(id) });
+      if (!sessionControlAvailable) throw new Error("Session control is unavailable");
+      return { sent: true };
+    } },
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); store.close(); });
+  const post = (command, expectedRevision = api.read(session).record.revision) =>
+    fetch(`http://127.0.0.1:${server.address().port}/completion/${session}`, {
+      method: "POST", headers: { authorization: "Bearer secret" },
+      body: JSON.stringify({ reason: "Panel action", ...command, expectedRevision }),
+    });
+  const markMet = { op: "verdict", id: "approve", result: "met", criterionRevision: 1, evidence: "User decision" };
+  const waive = { ...markMet, id: "verify", result: "waived", evidence: "User waived verification" };
+
+  const edit = { op: "criterion", id: "verify", statement: "Verify the result", check: "judgment", material: false };
+  assert.equal((await post(edit)).status, 200);
+  const beforeEdit = api.read(session).record.revision;
+  assert.equal((await post(edit)).status, 200);
+  assert.equal(api.read(session).record.revision, beforeEdit, "the repeated edit is a no-op");
+  assert.equal((await post({ ...markMet, criterionRevision: 2 })).status, 409);
+  assert.equal(messages.length, 0);
+
+  assert.equal((await post(markMet)).status, 200);
+  const beforeWaive = api.read(session).record.revision;
+  assert.equal((await post(waive, beforeWaive)).status, 200);
+  assert.equal((await post(waive, beforeWaive)).status, 409, "a replay cannot send another notification");
+  assert.deepEqual(messages.map(({ id, record, summary }) => [id, record.automatic, summary.ready,
+    record.criteria.map(item => item.state)]), [
+    [session, false, false, ["met", "open"]],
+    [session, false, true, ["met", "waived"]],
+  ]);
+  assert.match(messages[1].text, /Completion panel.*Read the completion record/);
+  assert.doesNotMatch(messages[1].text, /User waived verification/);
+  assert.equal(api.read(session).record.outcome, null);
+
+  time = { archived: 1 };
+  assert.equal((await post({ ...markMet, id: "verify" })).status, 200);
+  assert.equal(messages.length, 2, "archived sessions can accept verdicts without starting a turn");
+  time = {};
+  sessionControlAvailable = false;
+  const failed = await post(waive);
+  assert.match((await failed.json()).error, /Decision was saved.*Continue/);
+  assert.equal(api.read(session).record.criteria[1].state, "waived");
+});
+
 test("OpenChamber approves the current draft and wakes delivery without automatic continuation", async t => {
   const store = openStore(":memory:");
   const session = "ses_draft";

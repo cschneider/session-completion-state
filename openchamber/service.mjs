@@ -128,6 +128,13 @@ export function createService({ token, upstream, store, sessions, fetch = global
           return json(200, { ...api.read(session), capabilities: CAPABILITIES });
         }
         const result = api.update(session, command, "user");
+        if (command.op === "verdict" && result.record.revision !== command.expectedRevision && verified.time?.archived === undefined) {
+          try {
+            await sessions.send(session, "The user recorded a criterion decision in the Completion panel. Read the completion record and continue based on the saved decision.");
+          } catch {
+            throw new CompletionError("wake", "Decision was saved, but the session could not be notified. Use Continue to resume it.");
+          }
+        }
         if (command.op === "automatic" && command.enabled === true && verified.time?.archived === undefined && verified.outcome === "succeeded") {
           void start(session).catch(error => process.emitWarning("Completion could not start an OpenChamber continuation: " + error.name));
         }
