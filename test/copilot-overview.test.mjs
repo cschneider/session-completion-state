@@ -75,7 +75,7 @@ test("Copilot overview marks missing sessions and derives the repository facet w
   assert.deepEqual(records.filter(view => view.sessionMissing).map(view => view.session), [archived]);
   assert.ok(!("sessionMissing" in store.view(archived)));
   assert.ok(records.every(record => !("directory" in record || "gitRoot" in record)));
-  const menus = facets(records, { repositoryFacet: true, visibleGroups: new Set(["needs-action"]) });
+  const menus = facets(records, { repositoryFacet: true, visibleGroups: new Set(["needs-user", "needs-agent"]) });
   const options = key => menus.find(menu => menu.key === key)?.groups[0].values;
   assert.equal(options("harness"), undefined);
   assert.deepEqual(options("repository"), [{ value: "playground", count: 1 }, { value: "sample", count: 1 }]);
@@ -192,6 +192,9 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   const store = openStore(":memory:");
   t.after(() => store.close());
   fixture(store);
+  record(store, other, "Decide whether to proceed", { op: "wait", id: "check",
+    next: { kind: "user", unblock: "Decision recorded" } });
+  store.reportSession(other, "copilot", "idle", now);
   store.apply(copilot, 2, { op: "label", namespace: "session", id: "project-team", value: "Platform",
     reason: "Fixture" }, "agent", now);
   store.apply(copilot, 3, { op: "source", id: "runbook", kind: "document", url: "https://example.com/runbook",
@@ -234,9 +237,11 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   assert.equal(await existing.getByRole("group", { name: "Labels" }).getByText("Platform").isVisible(), true);
   assert.equal(await existing.getByRole("group", { name: "Sources" }).getByText("example.com").isVisible(), true);
   assert.equal(await frame.getByLabel("Project").isVisible(), false);
-  for (const text of ["Needs action · 1", "Waiting on others · 1", "Resolved · 1", "Archived with open work · 1"]) {
-    assert.equal(await frame.getByText(text, { exact: true }).isVisible(), true);
-  }
+  assert.deepEqual(await frame.locator("#groups h2, #groups summary").allTextContents(), [
+    "Needs action by me · 1", "Agent work · 1", "Waiting on others · 1", "Resolved · 1", "Archived with open work · 1",
+  ]);
+  assert.equal(await frame.locator("#needs-user").getByRole("button", { name: "Decide whether to proceed" }).isVisible(), true);
+  assert.equal(await frame.locator("#needs-agent").getByRole("button", { name: "Check the result" }).isVisible(), true);
   await frame.getByText("Resolved · 1", { exact: true }).click();
   await frame.getByRole("button", { name: "Earlier work" }).waitFor();
   assert.equal(await frame.getByTitle("Harness", { exact: true }).count(), 0);

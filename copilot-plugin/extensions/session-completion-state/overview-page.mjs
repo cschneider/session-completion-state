@@ -29,7 +29,12 @@ function preferences() {
   const expanded = new Set();
   for (const [key, encoded] of new URLSearchParams(hash)) {
     if (key === "harness") continue; // Ignore stale preferences for the retired facet.
-    if (encoded.startsWith("value:")) (selection[key] ??= []).push(encoded.slice(6));
+    if (encoded.startsWith("value:")) {
+      const value = encoded.slice(6);
+      const choices = selection[key] ??= [];
+      if (key === "state" && value === "needs-action") choices.push("needs-user", "needs-agent");
+      else choices.push(value);
+    }
     if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
   }
   return { selection, expanded };

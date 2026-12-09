@@ -86,7 +86,8 @@ machine.
   updated.
   OpenChamber loads the plugin and the skill into the OpenCode it manages; the **Completion**
   panel shows the current chat's record. With the sessions capability approved, open **Completion
-  overview** from **Extension pages** to see a project's OpenCode records, grouped by what needs action.
+  overview** from **Extension pages** to see a project's OpenCode records. **Needs action by me**
+  appears first, followed by **Agent work** and **Waiting on others**.
   Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
 - **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
   `plugin` folder to `plugins` and of its `skills` folder to `skills` in `opencode.json(c)`.
@@ -94,9 +95,10 @@ machine.
 ### Completion overview in Copilot Desktop
 
 Run `/completion-overview`, select **Completion overview** in a session's canvas picker, or ask
-Copilot to open it. It shows Copilot session records across projects in the local store, grouped by
-what needs action, what is waiting on others, what has been resolved, and what was archived with
-open work. Where a directory has been reported, filter by **Repository** (the Git
+Copilot to open it. It groups Copilot session records across projects into **Needs action by me**,
+**Agent work**, **Waiting on others**, **Resolved**, and **Archived with open work**. A session
+that needs you appears once, under **Needs action by me**, even if the agent can also act.
+Where a directory has been reported, filter by **Repository** (the Git
 root's name, or the working directory's name outside a repository). A Copilot record acquires
 directory metadata the next time its session runs with an SDK that reports it.
 
