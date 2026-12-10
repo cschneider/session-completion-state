@@ -508,10 +508,11 @@ on startup as well as future deadlines while running.
   panel and returned by the API. Tool guidance asks the agent to consult it before claiming
   completion in chat. The optional stop gate controls whether to continue a turn; it does
   not validate or rewrite the text of chat replies.
-- In OpenChamber, **Mark met** and **Waive** notify the selected session after saving a
-  verdict, even when automatic continuation is off. The session reads the persisted decision
-  and can advance the remaining work or record the outcome. Edits, unchanged or rejected
-  commands, and verdicts on archived sessions do not send this notification.
+- **Approve** records a user verdict without requiring text on a non-draft manual criterion
+  awaiting the user. In OpenChamber, **Approve**, **Mark met**, and **Waive** notify the selected
+  session after saving a verdict, even when automatic continuation is off. The session reads the
+  persisted decision and can advance the remaining work or record the outcome. Edits, unchanged
+  or rejected commands, and verdicts on archived sessions do not send this notification.
 
 ## Authority
 

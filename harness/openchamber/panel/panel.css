@@ -13,7 +13,7 @@
 body { margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui), sans-serif; }
 main { margin: auto; max-width: 760px; padding: 18px clamp(12px, 4vw, 32px); }
 header, .row, summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.criterion:not(.expanded) .draft-action { display: none; }
+.criterion:not(.expanded) .decision-action { display: none; }
 h1 { font-size: 16px; margin: 0 0 8px; }
 h2 { font-size: 16px; }
 h2, p { margin: 0 0 6px; overflow-wrap: anywhere; }
@@ -87,7 +87,7 @@ details > div { padding: 9px 12px; border-top: 1px solid var(--border); overflow
   background: var(--background); white-space: pre-wrap; font: inherit; }
 .criterion-actions { display: flex; flex: none; opacity: 0; pointer-events: none; }
 .criterion:hover .criterion-actions, .criterion:focus-within .criterion-actions { opacity: 1; pointer-events: auto; }
-.criterion.expanded .criterion-actions:has(.draft-action) { opacity: 1; pointer-events: auto; }
+.criterion.expanded .criterion-actions:has(.decision-action) { opacity: 1; pointer-events: auto; }
 .icon-control { position: relative; display: flex; }
 .criterion-header .icon-button { justify-content: center; min-width: 23px; height: calc(1.5em + 8px); padding: 2px 3px; color: var(--muted); }
 .criterion-header .icon-button:hover { border-color: var(--border); }
