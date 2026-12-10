@@ -48,6 +48,8 @@ skill that does not mention the record does not make it optional.
    A decision or approval only the user can give (merging, publishing, choosing between options)
    is its own `check: "manual"` criterion, not part of another one. Before you end a turn that
    waits on the user, set that criterion's `next` to `user` with the exact answer that unblocks it.
+   For simple approval, state the exact action in the criterion and point the user to **Approve**
+   in the Completion panel. No written explanation is needed.
    The user decides it either in the panel or by answering in the session; for a session answer,
    record the verdict with `userDecision` set to the user's exact words.
    When a criterion cannot be checked or done before another criterion is resolved, record that

@@ -24,6 +24,7 @@ function panelHost() {
       { kind: "document", url: "https://example.com/old", ask: "Old runbook", removed: true },
     ] };
   const params = new URL(location.href).searchParams;
+  criterion.check = params.has("manual") || params.has("draft") ? "manual" : "judgment";
   const outcomeKind = params.get("outcome");
   const withDraft = params.has("draft");
   const withPending = params.has("pending");
@@ -139,6 +140,18 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       await frame.getByRole("button", { name: "Met", exact: true }).waitFor();
     });
   }
+  await t.test("Manual approval records a user verdict without opening the evidence form", async () => {
+    await page.goto("http://panel.test/?manual&pending");
+    const frame = page.frameLocator("iframe");
+    await frame.getByRole("button", { name: "Verify the change" }).click();
+    await frame.getByRole("button", { name: "Approve", exact: true }).press("Enter");
+    await frame.getByRole("button", { name: "Met", exact: true }).waitFor();
+    assert.equal(await frame.getByRole("dialog").isVisible(), false);
+    assert.deepEqual(await frame.locator("body").evaluate(() => writes), [
+      { op: "verdict", id: "check", result: "met", criterionRevision: 2, expectedRevision: 3,
+        evidence: "Approved in the Completion panel.", reason: "Approved in the Completion panel." },
+    ]);
+  });
   await t.test("Recorded outcomes render without a Reopen button", async () => {
     for (const outcome of ["completed", "abandoned", "not-ours"]) {
       await page.goto(`http://panel.test/?outcome=${outcome}`);
