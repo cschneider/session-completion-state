@@ -256,7 +256,7 @@ function criterionRow(c, sources, view, late, expanded) {
     if (snapshot.capabilities?.draftApproval && ["pending", "approved"].includes(draftState) && c.state !== "waived") {
       const approve = iconControl("mark", draftState === "pending" ? "Approve and send" : "Resume send", "approve-draft", event =>
         runAction(event.currentTarget, { op: "approve-draft", id: c.id, criterionRevision: c.revision }));
-      approve.classList.add("decision-action");
+      approve.classList.add("draft-action");
       controls.append(approve);
     }
     if (!c.draft || draftState === "pending") controls.append(iconControl("correct", "Correct", "correct", () => begin("Correct criterion", (reason, statement) => ({
@@ -268,7 +268,6 @@ function criterionRow(c, sources, view, late, expanded) {
       const approve = iconControl("mark", "Approve", "mark", event => runAction(event.currentTarget, {
         op: "verdict", id: c.id, result: "met", criterionRevision: c.revision, evidence: reason, reason, expectedRevision,
       }));
-      approve.classList.add("decision-action");
       controls.append(approve);
     } else if (!c.draft && (c.state !== "met" || c.recheck)) controls.append(iconControl("mark", "Mark met", "mark", () => begin("Record evidence", reason => ({
       op: "verdict", id: c.id, result: "met", criterionRevision: c.revision, evidence: reason, reason,
