@@ -92,7 +92,7 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
   await page.route("http://panel.test/**", async route => {
     const { pathname, search } = new URL(route.request().url());
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body:
-      `<iframe sandbox="allow-scripts" src="panel.html${search}" style="width: 700px; height: 500px"></iframe>` });
+      `<iframe sandbox="allow-scripts" src="panel.html${search}" style="width: ${new URLSearchParams(search).has("narrow") ? 320 : 700}px; height: 500px"></iframe>` });
     if (pathname === "/panel.html") return route.fulfill({ contentType: "text/html", body: panel });
     if (pathname === "/panel.js") return route.fulfill({ contentType: "text/javascript", body: script.text });
     if (["/panel.css", "/source-chips.css"].includes(pathname)) {
@@ -141,10 +141,17 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
     });
   }
   await t.test("Manual approval records a user verdict without opening the evidence form", async () => {
-    await page.goto("http://panel.test/?manual&pending");
+    await page.goto("http://panel.test/?manual&pending&narrow");
     const frame = page.frameLocator("iframe");
-    await frame.getByRole("button", { name: "Verify the change" }).click();
-    await frame.getByRole("button", { name: "Approve", exact: true }).press("Enter");
+    const approve = frame.getByRole("button", { name: "Approve", exact: true });
+    await approve.waitFor();
+    assert.equal(await approve.evaluate(button => {
+      const actions = button.closest(".criterion-actions");
+      const header = actions.parentElement;
+      return getComputedStyle(actions).opacity === "1" && getComputedStyle(actions).pointerEvents === "auto" &&
+        actions.getBoundingClientRect().top >= header.querySelector(".criterion-toggle").getBoundingClientRect().bottom;
+    }), true);
+    await approve.press("Enter");
     await frame.getByRole("button", { name: "Met", exact: true }).waitFor();
     assert.equal(await frame.getByRole("dialog").isVisible(), false);
     assert.deepEqual(await frame.locator("body").evaluate(() => writes), [
