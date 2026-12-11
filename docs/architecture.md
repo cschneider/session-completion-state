@@ -66,6 +66,10 @@ Rules that keep the boundary clean:
   notification, a tool result, or a direct read. It decides whether to update a source
   reference or criterion, or record a verdict with an evidence link. A notification alone
   does not change the completion record.
+- The watcher may act as a read-only consumer of the store: when a record gets an outcome it
+  marks the session done and suspends its watches, and resumes them when the outcome is cleared.
+  It reads only `records.body.outcome` and `sessions.harness` by session identifier, so these
+  stay compatible for consumers; Completion State does not know whether a watcher reads them.
 - Completion State validates and persists those updates. It never calls an external provider
   or holds provider credentials. It does not evaluate whether an outside event satisfies a
   criterion.
