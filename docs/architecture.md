@@ -120,6 +120,11 @@ panel.
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
 | OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server and mirrors links from the host's session-event feed | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session |
 
+Once a session is reported archived, it stays archived until the harness reports that it was
+unarchived; a later turn or tool use in the archived session does not clear it. Overviews show
+every archived record without an outcome under **Archived with open work**, even when none of its
+criteria is open.
+
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
 Adapters report a session's parent when the harness started it from another session. The

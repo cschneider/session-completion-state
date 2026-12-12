@@ -224,6 +224,8 @@ export function openStore(path) {
         const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
           LEFT JOIN session_context c ON c.session=s.session WHERE s.session=?`).get(session);
         const harnessChanged = current?.harness !== harness;
+        // Archived sticks until the harness reports an unarchive; later turns or tool use do not clear it.
+        if (current?.state === "archived" && state !== "archived" && !context?.unarchive) state = "archived";
         const stateChanged = current?.state !== state;
         const gitRoot = context?.gitRoot ?? null;
         const contextChanged = context?.directory && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);

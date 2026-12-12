@@ -1089,6 +1089,7 @@ function openStore(path) {
         const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
           LEFT JOIN session_context c ON c.session=s.session WHERE s.session=?`).get(session);
         const harnessChanged = current?.harness !== harness;
+        if (current?.state === "archived" && state !== "archived" && !context?.unarchive) state = "archived";
         const stateChanged = current?.state !== state;
         const gitRoot = context?.gitRoot ?? null;
         const contextChanged = context?.directory && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
@@ -1260,7 +1261,13 @@ async function lifecycle(state, host, signal) {
           if (!signal.aborted) process.emitWarning("Completion could not send an OpenCode continuation: " + error.name);
         });
       } else {
-        state.store.reportSession(session, "opencode", LIFECYCLE[event.type]);
+        state.store.reportSession(
+          session,
+          "opencode",
+          LIFECYCLE[event.type],
+          void 0,
+          event.type === "session.unarchived" ? { unarchive: true } : void 0
+        );
       }
     }
   } catch {
