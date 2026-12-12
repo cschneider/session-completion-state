@@ -1597,6 +1597,14 @@
   var chipTags = { jira: "Jira", slack: "Slack", "github-pr": "PR", "github-issue": "Issue", other: "Link" };
   var visibleChipLimit = 5;
   var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+  function nudgeTargets(views, sessions) {
+    return views.filter((view) => {
+      if (classify(view) !== "needs-agent" || view.parent || view.sessionState === "archived") return false;
+      const session = sessions.get(view.session);
+      if (!session?.idle || session.archived || session.parent) return false;
+      return !(Date.parse(view.nudgedAt) >= Date.parse(view.updatedAt));
+    });
+  }
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
     if (view.orphaned) return "archived";
@@ -1691,12 +1699,14 @@
       badges.push("Agent can also act");
     }
     if (view.overdue?.length) badges.push("overdue");
+    const nudgedAt = Number.isFinite(Date.parse(view.nudgedAt)) ? view.nudgedAt : void 0;
     return {
       session: view.session,
       title: [info.label, title].filter(Boolean).join(" \xB7 "),
       meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
       source: info.type === "none" ? void 0 : facetValue("source", info.type),
       updatedAt: view.updatedAt,
+      nudgedAt,
       badges,
       ...sourceChips(view, initiating, info)
     };
@@ -1834,6 +1844,9 @@
   var displayed = "";
   var host;
   var hash = "";
+  var nudgeConfirm = null;
+  var nudging = false;
+  var agentViews = [];
   function node2(tag, text, className) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -2024,7 +2037,7 @@
     return controls;
   }
   function renderRow(view) {
-    const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
+    const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } = card(view);
     const entry = node2("article", "", "record-row");
     const tag = node2("span", sourceName, "source-tag");
     const text = node2("div", "", "record-text");
@@ -2078,6 +2091,14 @@
     const footer = node2("footer");
     if (view.sessionMissing) footer.append(node2("span", "Session missing", "badge"));
     for (const badge of badges) footer.append(node2("span", badge, "badge"));
+    if (nudgedAt) {
+      const nudged = node2("span", "Nudged ", "badge nudged");
+      const time = node2("time");
+      time.dateTime = new Date(nudgedAt).toISOString();
+      time.title = `Nudged at ${new Date(nudgedAt).toLocaleString()}`;
+      nudged.append(time);
+      footer.append(nudged);
+    }
     if (Number.isFinite(Date.parse(updatedAt))) {
       const time = node2("time");
       time.dateTime = new Date(updatedAt).toISOString();
@@ -2086,6 +2107,63 @@
     }
     entry.append(tag, text, footer);
     return entry;
+  }
+  function renderNudge(views) {
+    const container = $("nudge");
+    if (!host.nudgeTargets) {
+      container.hidden = true;
+      return;
+    }
+    const { targets, unavailable } = host.nudgeTargets(views);
+    const focused = container.contains(document.activeElement) ? document.activeElement.dataset.role : null;
+    const button = (label, role) => {
+      const item = node2("button", label, "chip");
+      item.type = "button";
+      item.dataset.role = role;
+      return item;
+    };
+    const children = [];
+    if (nudgeConfirm) {
+      const titles = nudgeConfirm.map(({ title }) => node2("li", title));
+      const list = node2("ul");
+      list.append(...titles);
+      const send = button(`Send to ${nudgeConfirm.length}`, "confirm");
+      const cancel = button("Cancel", "cancel");
+      send.disabled = cancel.disabled = nudging;
+      send.addEventListener("click", async () => {
+        nudging = true;
+        renderNudge(views);
+        try {
+          await host.nudge(nudgeConfirm.map(({ session }) => session));
+        } catch (error) {
+          showError(error.message);
+        } finally {
+          nudging = false;
+          nudgeConfirm = null;
+          renderResults();
+        }
+      });
+      cancel.addEventListener("click", () => {
+        nudgeConfirm = null;
+        renderNudge(views);
+        $("nudge").querySelector("[data-role=open]")?.focus();
+      });
+      children.push(node2("span", "Ask these sessions to re-evaluate their criteria and continue?"), list, send, cancel);
+    } else {
+      const open = button(`Re-evaluate and continue (${unavailable ? 0 : targets.length})`, "open");
+      open.disabled = Boolean(unavailable) || !targets.length;
+      open.title = unavailable ?? (targets.length ? "Send each idle session a fixed prompt to re-evaluate its criteria and continue." : "No idle top-level session in this section needs a nudge.");
+      open.addEventListener("click", () => {
+        nudgeConfirm = targets.map((view) => ({ session: view.session, title: card(view).title }));
+        renderNudge(views);
+        $("nudge").querySelector("[data-role=cancel]")?.focus();
+      });
+      children.push(open);
+      if (unavailable) children.push(node2("p", unavailable, "meta"));
+    }
+    container.replaceChildren(...children);
+    container.hidden = false;
+    if (focused) container.querySelector(`[data-role=${focused}]`)?.focus();
   }
   function renderResults() {
     const { selection, expanded } = preferences();
@@ -2103,6 +2181,8 @@
       const suffix = key === "resolved" && host.recentOnly ? " \xB7 last 7 days" : "";
       $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }
+    agentViews = grouped["needs-agent"];
+    renderNudge(agentViews);
     updateTimes();
     $("groups").hidden = !hasSnapshot;
   }
@@ -2112,6 +2192,7 @@
     visibleRecords = host.recentOnly ? recent(records) : records;
     const snapshot = JSON.stringify(visibleRecords);
     if (displayed === snapshot) {
+      renderNudge(agentViews);
       updateTimes();
     } else {
       displayed = snapshot;
@@ -2121,6 +2202,7 @@
   }
   function resetRecords() {
     expandedSources.clear();
+    nudgeConfirm = null;
     setRecords([], false);
   }
   function mountOverview(options) {
@@ -2171,6 +2253,7 @@
   var projectsSubscribed = false;
   var filterStorageOptions;
   var preferencesChanged = false;
+  var sessionInfo = /* @__PURE__ */ new Map();
   async function readBatch(sessions) {
     try {
       const response = await host2.serviceRequest({ method: "POST", path: "/overview", body: JSON.stringify({ sessions }) });
@@ -2192,10 +2275,15 @@
     try {
       const { state, sessions } = await host2.listSessions(projectId);
       if (version !== requestVersion) return;
+      sessionInfo = new Map(sessions.map((session) => [
+        session.id,
+        { idle: session.activity === "idle", archived: session.archivedAt != null, parent: session.parentId }
+      ]));
+      const topLevel = sessions.filter((session) => !session.parentId);
       const views = [];
       const batchSize = 300;
-      for (let start = 0; start < sessions.length; start += batchSize) {
-        views.push(...await readBatch(sessions.slice(start, start + batchSize).map((session) => session.id)));
+      for (let start = 0; start < topLevel.length; start += batchSize) {
+        views.push(...await readBatch(topLevel.slice(start, start + batchSize).map((session) => session.id)));
         if (version !== requestVersion) return;
       }
       hasSnapshot2 = state === "ready" || sessions.length > 0;
@@ -2228,6 +2316,15 @@
     recentOnly: true,
     openSession: (session) => host2.openSession(session),
     openUrl: (url) => host2.openUrl(url),
+    nudgeTargets: (views) => ({ targets: nudgeTargets(views, sessionInfo) }),
+    async nudge(sessions) {
+      showError("");
+      const response = await host2.serviceRequest({ method: "POST", path: "/nudge", body: JSON.stringify({ sessions }) });
+      const data = JSON.parse(response.body);
+      if (response.status !== 200) throw new Error(data.error ?? "Completion is unavailable.");
+      await refresh();
+      if (data.skipped.length) throw new Error(`${data.skipped.length} session(s) were not nudged because they are no longer idle or could not be reached.`);
+    },
     savePreferences(value) {
       preferencesChanged = true;
       location.hash = value;

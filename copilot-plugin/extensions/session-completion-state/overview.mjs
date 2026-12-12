@@ -15,8 +15,26 @@ const chipTags = { jira: "Jira", slack: "Slack", "github-pr": "PR", "github-issu
 const visibleChipLimit = 5;
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
+export const NUDGE_PROMPT = "Re-evaluate your completion criteria against current evidence and continue the agent's work. " +
+  "This is an automatic nudge from the completion overview, not an answer to any question you asked the user.";
+
+/** Records of one harness, without automated subsessions: their parent tracks the delegated work. */
 export function ownRecords(views, harness) {
-  return views.filter(view => view?.harness && view.harness === harness);
+  return views.filter(view => view?.harness && view.harness === harness && !view.parent);
+}
+
+/**
+ * Agent-work records the overview can nudge: `sessions` maps a session to what the harness reports
+ * ({ idle, archived, parent }); a session the harness does not report is skipped. A record not
+ * updated since its last nudge is skipped too, so a repeated click does not nudge it twice.
+ */
+export function nudgeTargets(views, sessions) {
+  return views.filter(view => {
+    if (classify(view) !== "needs-agent" || view.parent || view.sessionState === "archived") return false;
+    const session = sessions.get(view.session);
+    if (!session?.idle || session.archived || session.parent) return false;
+    return !(Date.parse(view.nudgedAt) >= Date.parse(view.updatedAt));
+  });
 }
 
 export function classify(view) {
@@ -104,12 +122,14 @@ export function card(view) {
     badges.push("Agent can also act");
   }
   if (view.overdue?.length) badges.push("overdue");
+  const nudgedAt = Number.isFinite(Date.parse(view.nudgedAt)) ? view.nudgedAt : undefined;
   return {
     session: view.session,
     title: [info.label, title].filter(Boolean).join(" · "),
     meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
     source: info.type === "none" ? undefined : facetValue("source", info.type),
     updatedAt: view.updatedAt,
+    nudgedAt,
     badges,
     ...sourceChips(view, initiating, info),
   };

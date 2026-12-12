@@ -4,7 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { CompletionError, requireThat } from "../.github/extensions/completion/core.mjs";
 import { sessionApi } from "../.github/extensions/completion/api.mjs";
-import { ownRecords } from "../.github/extensions/completion/overview.mjs";
+import { classify, NUDGE_PROMPT, ownRecords } from "../.github/extensions/completion/overview.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
@@ -52,6 +52,21 @@ export function createService({ token, upstream, store, sessions, fetch = global
     }
     return api.read(session);
   }
+  async function verifiedSession(session) {
+    const target = await fetch(new URL(`/api/session/${session}`, upstream), {
+      headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    const verified = target.ok ? (await target.json()).data : null;
+    return verified?.id === session ? verified : null;
+  }
+  // Only idle, non-archived, top-level sessions with open agent work receive the overview's nudge.
+  async function nudgeable(session) {
+    const view = store.view(session);
+    if (!view || view.harness !== "opencode" || view.parent || classify(view) !== "needs-agent") return false;
+    const verified = await verifiedSession(session);
+    if (!verified || verified.time?.archived !== undefined || verified.parentID) return false;
+    return (await sessions.status(session)).status === "idle";
+  }
   // Enabling continuation on an idle session starts the first follow-up instead of waiting for a turn.
   async function start(session) {
     if ((await sessions.status(session)).status !== "idle") return;
@@ -87,10 +102,11 @@ export function createService({ token, upstream, store, sessions, fetch = global
       if (request.method === "POST" && url.pathname === SESSION_EVENTS_PATH) {
         const delivery = readSessionEventRequest(await bodyText(request, 65536));
         requireThat(delivery && sessionPattern.test(delivery.event.session.id), "Invalid session event.");
-        const { session: { id }, type, linked } = delivery.event;
+        const { session: { id, parentId }, type, linked } = delivery.event;
         // The OpenCode plugin retains its lifecycle handling for hosts without this feed.
         if (type === "session-deleted") store.deleteRecord(id);
-        else store.mirrorLinks(id, linked, undefined, { harness: "opencode", state: linkSessionStates[type] ?? "active" });
+        else store.mirrorLinks(id, linked, undefined, { harness: "opencode", state: linkSessionStates[type] ?? "active",
+          parent: typeof parentId === "string" && sessionPattern.test(parentId) ? parentId : null });
         return json(200, { ok: true });
       }
       if (request.method === "POST" && url.pathname === "/overview") {
@@ -102,6 +118,27 @@ export function createService({ token, upstream, store, sessions, fetch = global
         const now = new Date().toISOString();
         const views = [...new Set(sessions)].map(id => store.view(id, now));
         return json(200, { records: ownRecords(views, "opencode") });
+      }
+      if (request.method === "POST" && url.pathname === "/nudge") {
+        const { sessions: ids } = await body(request, 96 * 1024) ?? {};
+        requireThat(Array.isArray(ids) && ids.length > 0 && ids.length <= overviewLimit
+          && ids.every(id => typeof id === "string" && sessionPattern.test(id)),
+        `Expected a sessions array of 1 to ${overviewLimit} session IDs.`);
+        const nudged = [];
+        const skipped = [];
+        for (const session of new Set(ids)) {
+          try {
+            if (!await nudgeable(session)) {
+              skipped.push(session);
+              continue;
+            }
+            await sessions.send(session, NUDGE_PROMPT);
+            nudged.push({ session, at: store.recordNudge(session) });
+          } catch {
+            skipped.push(session);
+          }
+        }
+        return json(200, { nudged, skipped });
       }
       const route = panelRoute.exec(url.pathname);
       if (!route || (request.method !== "GET" && !(request.method === "POST" && !route[2]))) return json(404, { error: "Unknown Completion request" });

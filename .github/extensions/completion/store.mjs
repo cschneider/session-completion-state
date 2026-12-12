@@ -65,6 +65,11 @@ export function openStore(path) {
           session TEXT PRIMARY KEY, directory TEXT NOT NULL, gitRoot TEXT, at TEXT NOT NULL,
           FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS session_parent (
+          session TEXT PRIMARY KEY, parent TEXT NOT NULL, at TEXT NOT NULL,
+          FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS session_nudge (session TEXT PRIMARY KEY, at TEXT NOT NULL);
       `);
     });
   } catch (error) {
@@ -72,14 +77,27 @@ export function openStore(path) {
     throw error;
   }
   const meta = session => db.prepare(`SELECT s.harness, s.state AS sessionState, c.directory, c.gitRoot,
+      p.parent, n.at AS nudgedAt,
       (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?
-      LEFT JOIN session_context c ON c.session=s.session`)
-    .get(session, session);
+      LEFT JOIN session_context c ON c.session=s.session LEFT JOIN session_parent p ON p.session=s.session
+      LEFT JOIN session_nudge n ON n.session=?`)
+    .get(session, session, session);
   const viewOf = (session, record, now) => {
-    const { harness, sessionState, updatedAt, directory, gitRoot } = meta(session);
+    const { harness, sessionState, updatedAt, directory, gitRoot, parent, nudgedAt } = meta(session);
     const result = view(record, { session, harness: harness ?? null, sessionState: sessionState ?? null, updatedAt }, now);
-    return directory ? { ...result, directory, gitRoot } : result;
+    return { ...result, ...(directory ? { directory, gitRoot } : {}), parent: parent ?? null, nudgedAt: nudgedAt ?? null };
   };
+  const validSession = session => typeof session === "string" && session.length > 0 && session.length <= 200;
+  // A parent is reported once it is known; a session never loses its parent.
+  function storeParent(session, parent, now) {
+    if (parent == null) return false;
+    requireThat(validSession(parent) && parent !== session, "Invalid parent session.");
+    const current = db.prepare("SELECT parent FROM session_parent WHERE session=?").get(session)?.parent;
+    if (current === parent || !db.prepare("SELECT 1 FROM sessions WHERE session=?").get(session)) return false;
+    db.prepare(`INSERT INTO session_parent VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE
+      SET parent=excluded.parent, at=excluded.at`).run(session, parent, now);
+    return true;
+  }
   function notify(session, revision) {
     for (const listener of listeners) {
       try {
@@ -185,6 +203,7 @@ export function openStore(path) {
         if (!record) return null;
         db.prepare("DELETE FROM history WHERE session=?").run(session);
         db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+        db.prepare("DELETE FROM session_nudge WHERE session=?").run(session);
         db.prepare("DELETE FROM sessions WHERE session=?").run(session);
         db.prepare("DELETE FROM records WHERE session=?").run(session);
         db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'deleted', ?, ?)").run(session, record.revision, now);
@@ -199,7 +218,7 @@ export function openStore(path) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
       validateHarness(harness);
       requireThat(SESSION_STATES.includes(state), "Invalid session state.");
-      requireThat(!context || (typeof context.directory === "string" && context.directory.length > 0 &&
+      requireThat(context?.directory === undefined || (typeof context.directory === "string" && context.directory.length > 0 &&
         (context.gitRoot == null || (typeof context.gitRoot === "string" && context.gitRoot.length > 0))), "Invalid directory context.");
       const changed = transaction(() => {
         const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
@@ -207,17 +226,18 @@ export function openStore(path) {
         const harnessChanged = current?.harness !== harness;
         const stateChanged = current?.state !== state;
         const gitRoot = context?.gitRoot ?? null;
-        const contextChanged = context && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
-        if (!harnessChanged && !stateChanged && !contextChanged) return false;
+        const contextChanged = context?.directory && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
         if (harnessChanged || stateChanged) {
           db.prepare(`INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE
             SET harness=excluded.harness, state=excluded.state, at=excluded.at`).run(session, harness, state, now);
         }
+        const parentChanged = storeParent(session, context?.parent, now);
+        if (!harnessChanged && !stateChanged && !contextChanged && !parentChanged) return false;
         if (contextChanged) {
           db.prepare(`INSERT INTO session_context (session, directory, gitRoot, at) VALUES (?, ?, ?, ?)
             ON CONFLICT(session) DO UPDATE SET directory=excluded.directory, gitRoot=excluded.gitRoot, at=excluded.at`)
             .run(session, context.directory, gitRoot, now);
-        } else if (harnessChanged && !context && current?.directory) {
+        } else if (harnessChanged && !context?.directory && current?.directory) {
           db.prepare("DELETE FROM session_context WHERE session=?").run(session);
         }
         // Consumers refresh their session views for state and metadata changes alike.
@@ -240,9 +260,28 @@ export function openStore(path) {
         validateHarness(context.harness);
         requireThat(SESSION_STATES.includes(context.state), "Invalid session state.");
       }
-      return commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, undefined, () => {
+      const record = commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, undefined, () => {
         if (context) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
       });
+      if (context?.parent != null && read(session)) {
+        const changed = transaction(() => {
+          db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
+          if (!storeParent(session, context.parent, now)) return false;
+          db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+          return true;
+        });
+        if (changed) notify(session, record.revision);
+      }
+      return record;
+    },
+    /** Records that the overview asked an idle session to re-evaluate and continue its work. */
+    recordNudge(session, now = new Date().toISOString()) {
+      requireThat(validSession(session) && read(session), "No completion record for this session.", "missing");
+      transaction(() => {
+        db.prepare("INSERT INTO session_nudge VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at=excluded.at").run(session, now);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+      });
+      return now;
     },
     /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
     seed(session, consumer, input, now = new Date().toISOString()) {

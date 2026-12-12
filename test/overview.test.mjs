@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { card, classify, facets, facetValue, filter, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
+import { card, classify, facets, facetValue, filter, NUDGE_PROMPT, nudgeTargets, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
 
 test("each overview selects only records explicitly marked for its harness", () => {
   const copilot = { harness: "copilot" };
@@ -207,4 +207,23 @@ test("only resolutions updated in the last seven days appear; ongoing work is no
     { orphaned: true, updatedAt: "2024-01-01T00:00:00.000Z" },
   ];
   assert.deepEqual(recent(views, now), [views[0], views[2], views[5], views[6], views[7]]);
+});
+
+test("the overview leaves out subsessions and nudges only idle, top-level agent work not updated since its last nudge", () => {
+  assert.deepEqual(ownRecords([{ harness: "opencode", parent: "ses_parent" }, { harness: "opencode", parent: null }], "opencode"),
+    [{ harness: "opencode", parent: null }]);
+  assert.equal(NUDGE_PROMPT, "Re-evaluate your completion criteria against current evidence and continue the agent's work. " +
+    "This is an automatic nudge from the completion overview, not an answer to any question you asked the user.");
+  const updatedAt = "2026-01-02T00:00:00.000Z";
+  const agent = session => ({ session, headline: "needs-agent", updatedAt });
+  const views = [agent("idle"), agent("busy"), agent("archived"), agent("child"), agent("unknown"),
+    { ...agent("stale-nudge"), nudgedAt: "2026-01-01T00:00:00.000Z" }, { ...agent("nudged"), nudgedAt: updatedAt },
+    { ...agent("record-child"), parent: "idle" }, { ...agent("record-archived"), sessionState: "archived" },
+    { ...agent("user"), headline: "needs-user" }];
+  const sessions = new Map([["idle", { idle: true }], ["busy", { idle: false }], ["archived", { idle: true, archived: true }],
+    ["child", { idle: true, parent: "idle" }], ["stale-nudge", { idle: true }], ["nudged", { idle: true }],
+    ["record-child", { idle: true }], ["record-archived", { idle: true }], ["user", { idle: true }]]);
+  assert.deepEqual(nudgeTargets(views, sessions).map(view => view.session), ["idle", "stale-nudge"]);
+  assert.equal(card({ ...agent("x"), nudgedAt: updatedAt }).nudgedAt, updatedAt);
+  assert.equal(card({ ...agent("x"), nudgedAt: "invalid" }).nudgedAt, undefined);
 });

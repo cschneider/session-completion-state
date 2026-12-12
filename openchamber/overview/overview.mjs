@@ -1,5 +1,6 @@
 import { connectHost } from "@openchamber/sdk";
 import { mountOverview, resetRecords, restorePreferences, setRecords, showError } from "../../.github/extensions/completion/overview-page.mjs";
+import { nudgeTargets } from "../../.github/extensions/completion/overview.mjs";
 
 const host = connectHost();
 const $ = id => document.getElementById(id);
@@ -13,6 +14,7 @@ let hasSnapshot = false;
 let projectsSubscribed = false;
 let filterStorageOptions;
 let preferencesChanged = false;
+let sessionInfo = new Map();
 
 async function readBatch(sessions) {
   try {
@@ -36,11 +38,15 @@ async function refresh() {
   try {
     const { state, sessions } = await host.listSessions(projectId);
     if (version !== requestVersion) return;
+    sessionInfo = new Map(sessions.map(session => [session.id,
+      { idle: session.activity === "idle", archived: session.archivedAt != null, parent: session.parentId }]));
+    // Subsessions belong to their parent's work; the overview lists only top-level sessions.
+    const topLevel = sessions.filter(session => !session.parentId);
     const views = [];
     // Stay below the host request size limit even with maximum-length session identifiers.
     const batchSize = 300;
-    for (let start = 0; start < sessions.length; start += batchSize) {
-      views.push(...await readBatch(sessions.slice(start, start + batchSize).map(session => session.id)));
+    for (let start = 0; start < topLevel.length; start += batchSize) {
+      views.push(...await readBatch(topLevel.slice(start, start + batchSize).map(session => session.id)));
       if (version !== requestVersion) return;
     }
     hasSnapshot = state === "ready" || sessions.length > 0;
@@ -75,6 +81,15 @@ mountOverview({
   recentOnly: true,
   openSession: session => host.openSession(session),
   openUrl: url => host.openUrl(url),
+  nudgeTargets: views => ({ targets: nudgeTargets(views, sessionInfo) }),
+  async nudge(sessions) {
+    showError("");
+    const response = await host.serviceRequest({ method: "POST", path: "/nudge", body: JSON.stringify({ sessions }) });
+    const data = JSON.parse(response.body);
+    if (response.status !== 200) throw new Error(data.error ?? "Completion is unavailable.");
+    await refresh();
+    if (data.skipped.length) throw new Error(`${data.skipped.length} session(s) were not nudged because they are no longer idle or could not be reached.`);
+  },
   savePreferences(value) {
     preferencesChanged = true;
     location.hash = value;

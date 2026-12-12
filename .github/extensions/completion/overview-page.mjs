@@ -11,6 +11,9 @@ let hasSnapshot = false;
 let displayed = "";
 let host;
 let hash = "";
+let nudgeConfirm = null;
+let nudging = false;
+let agentViews = [];
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -214,7 +217,7 @@ function removeRecordControls(session) {
 }
 
 function renderRow(view) {
-  const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt } = card(view);
+  const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } = card(view);
   const entry = node("article", "", "record-row");
   const tag = node("span", sourceName, "source-tag");
   const text = node("div", "", "record-text");
@@ -265,6 +268,14 @@ function renderRow(view) {
   const footer = node("footer");
   if (view.sessionMissing) footer.append(node("span", "Session missing", "badge"));
   for (const badge of badges) footer.append(node("span", badge, "badge"));
+  if (nudgedAt) {
+    const nudged = node("span", "Nudged ", "badge nudged");
+    const time = node("time");
+    time.dateTime = new Date(nudgedAt).toISOString();
+    time.title = `Nudged at ${new Date(nudgedAt).toLocaleString()}`;
+    nudged.append(time);
+    footer.append(nudged);
+  }
   if (Number.isFinite(Date.parse(updatedAt))) {
     const time = node("time");
     time.dateTime = new Date(updatedAt).toISOString();
@@ -273,6 +284,66 @@ function renderRow(view) {
   }
   entry.append(tag, text, footer);
   return entry;
+}
+
+// One button for the agent-work section: nudge its idle top-level sessions after one confirmation.
+function renderNudge(views) {
+  const container = $("nudge");
+  if (!host.nudgeTargets) {
+    container.hidden = true;
+    return;
+  }
+  const { targets, unavailable } = host.nudgeTargets(views);
+  const focused = container.contains(document.activeElement) ? document.activeElement.dataset.role : null;
+  const button = (label, role) => {
+    const item = node("button", label, "chip");
+    item.type = "button";
+    item.dataset.role = role;
+    return item;
+  };
+  const children = [];
+  if (nudgeConfirm) {
+    const titles = nudgeConfirm.map(({ title }) => node("li", title));
+    const list = node("ul");
+    list.append(...titles);
+    const send = button(`Send to ${nudgeConfirm.length}`, "confirm");
+    const cancel = button("Cancel", "cancel");
+    send.disabled = cancel.disabled = nudging;
+    send.addEventListener("click", async () => {
+      nudging = true;
+      renderNudge(views);
+      try {
+        await host.nudge(nudgeConfirm.map(({ session }) => session));
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        nudging = false;
+        nudgeConfirm = null;
+        renderResults();
+      }
+    });
+    cancel.addEventListener("click", () => {
+      nudgeConfirm = null;
+      renderNudge(views);
+      $("nudge").querySelector("[data-role=open]")?.focus();
+    });
+    children.push(node("span", "Ask these sessions to re-evaluate their criteria and continue?"), list, send, cancel);
+  } else {
+    const open = button(`Re-evaluate and continue (${unavailable ? 0 : targets.length})`, "open");
+    open.disabled = Boolean(unavailable) || !targets.length;
+    open.title = unavailable ?? (targets.length ? "Send each idle session a fixed prompt to re-evaluate its criteria and continue."
+      : "No idle top-level session in this section needs a nudge.");
+    open.addEventListener("click", () => {
+      nudgeConfirm = targets.map(view => ({ session: view.session, title: card(view).title }));
+      renderNudge(views);
+      $("nudge").querySelector("[data-role=cancel]")?.focus();
+    });
+    children.push(open);
+    if (unavailable) children.push(node("p", unavailable, "meta"));
+  }
+  container.replaceChildren(...children);
+  container.hidden = false;
+  if (focused) container.querySelector(`[data-role=${focused}]`)?.focus();
 }
 
 function renderResults() {
@@ -291,6 +362,8 @@ function renderResults() {
     const suffix = key === "resolved" && host.recentOnly ? " · last 7 days" : "";
     $(`${key}-heading`).textContent = `${columns[key]} · ${views.length}${suffix}`;
   }
+  agentViews = grouped["needs-agent"];
+  renderNudge(agentViews);
   updateTimes();
   $("groups").hidden = !hasSnapshot;
 }
@@ -302,6 +375,8 @@ export function setRecords(records, ready) {
   // A terminal record can age off the board even if every record is unchanged.
   const snapshot = JSON.stringify(visibleRecords);
   if (displayed === snapshot) {
+    // Session activity can change while every record stays the same.
+    renderNudge(agentViews);
     updateTimes();
   } else {
     displayed = snapshot;
@@ -312,6 +387,7 @@ export function setRecords(records, ready) {
 
 export function resetRecords() {
   expandedSources.clear();
+  nudgeConfirm = null;
   setRecords([], false);
 }
 

@@ -118,6 +118,19 @@ panel.
 
 Copilot does not report archiving to extensions, so its records do not become orphaned.
 
+Adapters report a session's parent when the harness started it from another session. The
+OpenChamber host service takes it from the session-event feed, and the OpenChamber overview also
+leaves out sessions the host lists with a parent. Copilot reports no parent; its records count as
+top-level. Overviews list only top-level sessions, since a subsession's work is driven and tracked
+by its parent.
+
+The overview's **Re-evaluate and continue** action sends a fixed prompt to idle, non-archived,
+top-level sessions in its agent-work section and records the time per session. OpenChamber sends
+through its service host's session control after verifying each session; Copilot uses the
+experimental session-management `list` and `message` calls, which reach only live sessions that
+opted in, and skips peers reported with a parent. The action is available only on the interactive
+overview, never as a model-callable tool.
+
 The application API owns criterion transitions and the completion gate. It does not depend on
 [`goal-acceptance`](https://github.com/cckyros/goal-acceptance), which is a reference for
 evidence-backed verdicts and separating verification from completion.
@@ -144,6 +157,8 @@ erDiagram
         map labels "namespaced consumer data"
         string guidance "consumer instructions reference"
         string sessionState "active, idle or archived, reported by the adapter"
+        string parent "session that started this one, reported by the adapter"
+        string nudgedAt "when the overview last asked the session to re-evaluate and continue"
         int revision
     }
     GOAL_SOURCE {
