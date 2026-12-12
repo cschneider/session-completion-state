@@ -81,3 +81,7 @@ footer { justify-content: flex-end; font-size: 12px; color: var(--muted); overfl
   footer:empty { display: none; }
 }
 [hidden] { display: none !important; }
+
+.nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; font-size: 13px; }
+.nudge ul { flex-basis: 100%; margin: 0; padding-left: 1.2rem; }
+.nudge .meta { margin: 0; }

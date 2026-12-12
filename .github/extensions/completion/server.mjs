@@ -108,6 +108,12 @@ export function serveOverview(actions) {
       if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
       return send(200, await actions.open_session(await body(req)));
     }
+    if (req.method === "GET" && url.pathname === "/sessions") return send(200, await actions.sessions());
+    // Nudging, like removal, stays on the interactive canvas rather than a model-callable action.
+    if (req.method === "POST" && url.pathname === "/nudge") {
+      if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });
+      return send(200, await actions.nudge(await body(req)));
+    }
     // Keep removal on the interactive canvas, rather than exposing a model-callable action.
     if (req.method === "POST" && url.pathname === "/remove_record") {
       if (!sameOriginJson(req, url)) return send(403, { error: "Expected a same-origin JSON request." });

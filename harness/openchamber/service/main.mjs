@@ -1084,8 +1084,15 @@ function sessionApi(store, { setupWarning = null } = {}) {
 // .github/extensions/completion/overview.mjs
 var week = 7 * 24 * 60 * 60 * 1e3;
 var sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+var NUDGE_PROMPT = "Re-evaluate your completion criteria against current evidence and continue the agent's work. This is an automatic nudge from the completion overview, not an answer to any question you asked the user.";
 function ownRecords(views, harness) {
-  return views.filter((view2) => view2?.harness && view2.harness === harness);
+  return views.filter((view2) => view2?.harness && view2.harness === harness && !view2.parent);
+}
+function classify(view2) {
+  if (["completed", "abandoned", "not-ours"].includes(view2.outcome?.kind)) return "resolved";
+  if (view2.orphaned) return "archived";
+  if (view2.headline === "waiting-on-others") return "waiting-on-others";
+  return view2.headline === "needs-user" ? "needs-user" : "needs-agent";
 }
 
 // .github/extensions/completion/paths.mjs
@@ -1188,6 +1195,11 @@ function openStore(path) {
           session TEXT PRIMARY KEY, directory TEXT NOT NULL, gitRoot TEXT, at TEXT NOT NULL,
           FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS session_parent (
+          session TEXT PRIMARY KEY, parent TEXT NOT NULL, at TEXT NOT NULL,
+          FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS session_nudge (session TEXT PRIMARY KEY, at TEXT NOT NULL);
       `);
     });
   } catch (error) {
@@ -1195,13 +1207,25 @@ function openStore(path) {
     throw error;
   }
   const meta = (session) => db.prepare(`SELECT s.harness, s.state AS sessionState, c.directory, c.gitRoot,
+      p.parent, n.at AS nudgedAt,
       (SELECT max(at) FROM history h WHERE h.session=?) AS updatedAt FROM (SELECT 1) LEFT JOIN sessions s ON s.session=?
-      LEFT JOIN session_context c ON c.session=s.session`).get(session, session);
+      LEFT JOIN session_context c ON c.session=s.session LEFT JOIN session_parent p ON p.session=s.session
+      LEFT JOIN session_nudge n ON n.session=?`).get(session, session, session);
   const viewOf = (session, record, now) => {
-    const { harness, sessionState, updatedAt, directory, gitRoot } = meta(session);
+    const { harness, sessionState, updatedAt, directory, gitRoot, parent, nudgedAt } = meta(session);
     const result = view(record, { session, harness: harness ?? null, sessionState: sessionState ?? null, updatedAt }, now);
-    return directory ? { ...result, directory, gitRoot } : result;
+    return { ...result, ...directory ? { directory, gitRoot } : {}, parent: parent ?? null, nudgedAt: nudgedAt ?? null };
   };
+  const validSession = (session) => typeof session === "string" && session.length > 0 && session.length <= 200;
+  function storeParent(session, parent, now) {
+    if (parent == null) return false;
+    requireThat(validSession(parent) && parent !== session, "Invalid parent session.");
+    const current = db.prepare("SELECT parent FROM session_parent WHERE session=?").get(session)?.parent;
+    if (current === parent || !db.prepare("SELECT 1 FROM sessions WHERE session=?").get(session)) return false;
+    db.prepare(`INSERT INTO session_parent VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE
+      SET parent=excluded.parent, at=excluded.at`).run(session, parent, now);
+    return true;
+  }
   function notify(session, revision) {
     for (const listener of listeners) {
       try {
@@ -1310,6 +1334,7 @@ function openStore(path) {
         if (!record2) return null;
         db.prepare("DELETE FROM history WHERE session=?").run(session);
         db.prepare("DELETE FROM goal_sources WHERE session=?").run(session);
+        db.prepare("DELETE FROM session_nudge WHERE session=?").run(session);
         db.prepare("DELETE FROM sessions WHERE session=?").run(session);
         db.prepare("DELETE FROM records WHERE session=?").run(session);
         db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'deleted', ?, ?)").run(session, record2.revision, now);
@@ -1324,23 +1349,24 @@ function openStore(path) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
       validateHarness(harness);
       requireThat(SESSION_STATES.includes(state), "Invalid session state.");
-      requireThat(!context || typeof context.directory === "string" && context.directory.length > 0 && (context.gitRoot == null || typeof context.gitRoot === "string" && context.gitRoot.length > 0), "Invalid directory context.");
+      requireThat(context?.directory === void 0 || typeof context.directory === "string" && context.directory.length > 0 && (context.gitRoot == null || typeof context.gitRoot === "string" && context.gitRoot.length > 0), "Invalid directory context.");
       const changed = transaction(() => {
         const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
           LEFT JOIN session_context c ON c.session=s.session WHERE s.session=?`).get(session);
         const harnessChanged = current?.harness !== harness;
         const stateChanged = current?.state !== state;
         const gitRoot = context?.gitRoot ?? null;
-        const contextChanged = context && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
-        if (!harnessChanged && !stateChanged && !contextChanged) return false;
+        const contextChanged = context?.directory && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);
         if (harnessChanged || stateChanged) {
           db.prepare(`INSERT INTO sessions VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE
             SET harness=excluded.harness, state=excluded.state, at=excluded.at`).run(session, harness, state, now);
         }
+        const parentChanged = storeParent(session, context?.parent, now);
+        if (!harnessChanged && !stateChanged && !contextChanged && !parentChanged) return false;
         if (contextChanged) {
           db.prepare(`INSERT INTO session_context (session, directory, gitRoot, at) VALUES (?, ?, ?, ?)
             ON CONFLICT(session) DO UPDATE SET directory=excluded.directory, gitRoot=excluded.gitRoot, at=excluded.at`).run(session, context.directory, gitRoot, now);
-        } else if (harnessChanged && !context && current?.directory) {
+        } else if (harnessChanged && !context?.directory && current?.directory) {
           db.prepare("DELETE FROM session_context WHERE session=?").run(session);
         }
         db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
@@ -1361,9 +1387,28 @@ function openStore(path) {
         validateHarness(context.harness);
         requireThat(SESSION_STATES.includes(context.state), "Invalid session state.");
       }
-      return commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, void 0, () => {
+      const record = commit(session, { op: "mirror-links", links, reason: "Mirrored the session's attached links." }, "host", now, void 0, () => {
         if (context) db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
       });
+      if (context?.parent != null && read(session)) {
+        const changed = transaction(() => {
+          db.prepare("INSERT OR IGNORE INTO sessions VALUES (?, ?, ?, ?)").run(session, context.harness, context.state, now);
+          if (!storeParent(session, context.parent, now)) return false;
+          db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+          return true;
+        });
+        if (changed) notify(session, record.revision);
+      }
+      return record;
+    },
+    /** Records that the overview asked an idle session to re-evaluate and continue its work. */
+    recordNudge(session, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      requireThat(validSession(session) && read(session), "No completion record for this session.", "missing");
+      transaction(() => {
+        db.prepare("INSERT INTO session_nudge VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at=excluded.at").run(session, now);
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+      });
+      return now;
     },
     /** Seeds a record for a consumer: create-or-merge, keyed by session, without a revision check. */
     seed(session, consumer, input, now = (/* @__PURE__ */ new Date()).toISOString()) {
@@ -1450,6 +1495,22 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
     }
     return api.read(session);
   }
+  async function verifiedSession(session) {
+    const target = await fetch2(new URL(`/api/session/${session}`, upstream), {
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(5e3)
+    });
+    const verified = target.ok ? (await target.json()).data : null;
+    return verified?.id === session ? verified : null;
+  }
+  async function nudgeable(session) {
+    const view2 = store.view(session);
+    if (!view2 || view2.harness !== "opencode" || view2.parent || classify(view2) !== "needs-agent") return false;
+    const verified = await verifiedSession(session);
+    if (!verified || verified.time?.archived !== void 0 || verified.parentID) return false;
+    return (await sessions.status(session)).status === "idle";
+  }
   async function start(session) {
     if ((await sessions.status(session)).status !== "idle") return;
     const result = stopPolicy(store.read(session), { count: 0, seen: [] });
@@ -1483,9 +1544,13 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
       if (request.method === "POST" && url.pathname === SESSION_EVENTS_PATH) {
         const delivery = readSessionEventRequest(await bodyText(request, 65536));
         requireThat(delivery && sessionPattern.test(delivery.event.session.id), "Invalid session event.");
-        const { session: { id: id2 }, type, linked } = delivery.event;
+        const { session: { id: id2, parentId }, type, linked } = delivery.event;
         if (type === "session-deleted") store.deleteRecord(id2);
-        else store.mirrorLinks(id2, linked, void 0, { harness: "opencode", state: linkSessionStates[type] ?? "active" });
+        else store.mirrorLinks(id2, linked, void 0, {
+          harness: "opencode",
+          state: linkSessionStates[type] ?? "active",
+          parent: typeof parentId === "string" && sessionPattern.test(parentId) ? parentId : null
+        });
         return json(200, { ok: true });
       }
       if (request.method === "POST" && url.pathname === "/overview") {
@@ -1497,6 +1562,28 @@ function createService({ token, upstream, store, sessions, fetch: fetch2 = globa
         const now = (/* @__PURE__ */ new Date()).toISOString();
         const views = [...new Set(sessions2)].map((id2) => store.view(id2, now));
         return json(200, { records: ownRecords(views, "opencode") });
+      }
+      if (request.method === "POST" && url.pathname === "/nudge") {
+        const { sessions: ids } = await body(request, 96 * 1024) ?? {};
+        requireThat(
+          Array.isArray(ids) && ids.length > 0 && ids.length <= overviewLimit && ids.every((id2) => typeof id2 === "string" && sessionPattern.test(id2)),
+          `Expected a sessions array of 1 to ${overviewLimit} session IDs.`
+        );
+        const nudged = [];
+        const skipped = [];
+        for (const session2 of new Set(ids)) {
+          try {
+            if (!await nudgeable(session2)) {
+              skipped.push(session2);
+              continue;
+            }
+            await sessions.send(session2, NUDGE_PROMPT);
+            nudged.push({ session: session2, at: store.recordNudge(session2) });
+          } catch {
+            skipped.push(session2);
+          }
+        }
+        return json(200, { nudged, skipped });
       }
       const route = panelRoute.exec(url.pathname);
       if (!route || request.method !== "GET" && !(request.method === "POST" && !route[2])) return json(404, { error: "Unknown Completion request" });

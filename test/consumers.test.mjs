@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
 import { recordWarnings, sessionApi, skillWarning } from "../.github/extensions/completion/api.mjs";
 import { initial, summarize, transition, view } from "../.github/extensions/completion/core.mjs";
+import { NUDGE_PROMPT } from "../.github/extensions/completion/overview.mjs";
 import { databasePath, legacyDatabase, stateDirectory } from "../.github/extensions/completion/paths.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
@@ -935,4 +936,95 @@ test("only the Copilot plugin includes the completion-overview skill", async () 
   assert.equal(await readFile(`${copilotSkill}/SKILL.md`, "utf8"), expected);
   assert.equal(JSON.parse(await readFile(`${copilotSkill}/version.json`, "utf8")).version, version);
   assert.equal(existsSync(`${openchamber.contributes.skills}/${name}`), false);
+});
+
+test("adapters record a session's parent and the overview's nudges in session metadata", async () => {
+  const store = openStore(":memory:");
+  const changes = [];
+  store.subscribe(session => changes.push(session));
+  try {
+    for (const session of ["ses_parent", "ses_child", "ses_linked"]) {
+      sessionApi(store).update(session, { op: "status", status: session, expectedRevision: 0, reason: "Test record" }, "agent");
+    }
+    store.reportSession("ses_parent", "opencode", "active", now);
+    assert.equal(store.view("ses_parent").parent, null);
+    assert.equal(store.reportSession("ses_child", "opencode", "active", now, { parent: "ses_parent" }), true);
+    assert.equal(store.view("ses_child").parent, "ses_parent");
+    assert.equal(store.reportSession("ses_child", "opencode", "active", now, { parent: "ses_parent" }), false);
+    assert.equal(store.reportSession("ses_child", "opencode", "idle", now), true);
+    assert.equal(store.view("ses_child").parent, "ses_parent", "a later report without a parent keeps it");
+    assert.throws(() => store.reportSession("ses_child", "opencode", "idle", now, { parent: "ses_child" }), /Invalid parent/);
+    assert.throws(() => store.reportSession("ses_child", "opencode", "idle", now, { directory: "" }), /Invalid directory/);
+
+    store.mirrorLinks("ses_linked", [], now, { harness: "opencode", state: "idle", parent: null });
+    assert.equal(store.view("ses_linked").parent, null);
+    const before = store.changes().length;
+    store.mirrorLinks("ses_linked", [], now, { harness: "opencode", state: "idle", parent: "ses_parent" });
+    assert.equal(store.view("ses_linked").parent, "ses_parent");
+    assert.equal(store.changes().at(-1).kind, "session");
+    assert.ok(store.changes().length > before && changes.includes("ses_linked"));
+    store.mirrorLinks("ses_unrecorded", [], now, { harness: "opencode", state: "idle", parent: "ses_parent" });
+    assert.equal(store.view("ses_unrecorded"), null);
+
+    assert.equal(store.view("ses_parent").nudgedAt, null);
+    assert.equal(store.recordNudge("ses_parent", later), later);
+    assert.equal(store.view("ses_parent").nudgedAt, later);
+    assert.equal(store.list().find(view => view.session === "ses_parent").nudgedAt, later);
+    assert.throws(() => store.recordNudge("ses_missing"), /No completion record/);
+    store.deleteRecord("ses_parent");
+    sessionApi(store).update("ses_parent", { op: "status", status: "again", expectedRevision: 0, reason: "Test record" }, "agent");
+    assert.equal(store.view("ses_parent").nudgedAt, null);
+  } finally {
+    store.close();
+  }
+});
+
+test("OpenChamber records parents from session events and nudges only idle, top-level agent work", async t => {
+  const store = openStore(":memory:");
+  const api = sessionApi(store);
+  const record = (session, input) => api.update(session, { expectedRevision: 0, reason: "Fixture", ...input }, "agent");
+  for (const session of ["ses_idle", "ses_busy", "ses_archived", "ses_child", "ses_user", "ses_failing"]) {
+    record(session, { op: "status", status: session });
+    store.reportSession(session, "opencode", "idle", now);
+  }
+  api.update("ses_user", { op: "criterion", id: "ask", statement: "Decide", check: "manual", local: true,
+    next: { kind: "user", unblock: "Decision recorded" }, expectedRevision: 1, reason: "Fixture" }, "agent");
+  const messages = [];
+  const sessions = {
+    status: async id => ({ status: id === "ses_busy" ? "busy" : "idle" }),
+    send: async (id, text) => {
+      if (id === "ses_failing") throw new Error("offline");
+      messages.push({ id, text });
+      return { sent: true };
+    },
+  };
+  const server = createService({ token: "secret", upstream: "http://localhost", store, sessions,
+    fetch: async url => {
+      const id = new URL(url).pathname.split("/").at(-1);
+      return Response.json({ data: { id, time: id === "ses_archived" ? { archived: 1 } : {} } });
+    } });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); store.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const send = (path, body) => fetch(`${base}${path}`, { headers: { authorization: "Bearer secret" },
+    method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+
+  const event = await send("/session-events", { v: 1, requestId: "test", event: { id: "e1", type: "turn-finished",
+    at: Date.parse(now), session: { id: "ses_child", parentId: "ses_idle" }, project: { directory: null }, linked: [] } });
+  assert.equal(event.status, 200);
+  assert.equal(store.view("ses_child").parent, "ses_idle");
+  assert.deepEqual((await (await send("/overview", { sessions: ["ses_idle", "ses_child"] })).json()).records
+    .map(view => view.session), ["ses_idle"]);
+
+  const response = await send("/nudge", { sessions: ["ses_idle", "ses_busy", "ses_archived", "ses_child", "ses_user",
+    "ses_failing", "ses_missing", "ses_idle"] });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.nudged.map(item => item.session), ["ses_idle"]);
+  assert.deepEqual(result.skipped, ["ses_busy", "ses_archived", "ses_child", "ses_user", "ses_failing", "ses_missing"]);
+  assert.deepEqual(messages, [{ id: "ses_idle", text: NUDGE_PROMPT }]);
+  assert.equal(store.view("ses_idle").nudgedAt, result.nudged[0].at);
+  for (const invalid of ["{", "{}", '{"sessions":[]}', '{"sessions":["../x"]}', JSON.stringify({ sessions: Array(501).fill("ses_idle") })]) {
+    assert.equal((await send("/nudge", invalid)).status, 400);
+  }
 });

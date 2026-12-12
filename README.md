@@ -87,7 +87,8 @@ machine.
   OpenChamber loads the plugin and the skill into the OpenCode it manages; the **Completion**
   panel shows the current chat's record. With the sessions capability approved, open **Completion
   overview** from **Extension pages** to see a project's OpenCode records. **Needs action by me**
-  appears first, followed by **Agent work** and **Waiting on others**.
+  appears first, followed by **Agent work** and **Waiting on others**. Subsessions, which another
+  session started for part of its own work, are left out: their parent tracks that work.
   Use OpenChamber 2.8.2 or later and OpenCode 2.4.4 or later.
 - **Standalone OpenCode:** extract the OpenChamber archive and add the absolute paths of its
   `plugin` folder to `plugins` and of its `skills` folder to `skills` in `opencode.json(c)`.
@@ -101,6 +102,21 @@ that needs you appears once, under **Needs action by me**, even if the agent can
 Where a directory has been reported, filter by **Repository** (the Git
 root's name, or the working directory's name outside a repository). A Copilot record acquires
 directory metadata the next time its session runs with an SDK that reports it.
+
+### Re-evaluate and continue
+
+An idle session with open agent work runs only when it receives a message. **Re-evaluate and
+continue (N)** in the **Agent work** section sends one fixed prompt to the N sessions there that
+are idle, not archived and top-level, after one confirmation that lists their titles:
+
+> Re-evaluate your completion criteria against current evidence and continue the agent's work.
+> This is an automatic nudge from the completion overview, not an answer to any question you asked the user.
+
+Each nudged row shows **Nudged** with the time. A session is offered again only after its record
+changes. Approvals for merging, releasing or posting stay with each session and its permissions.
+OpenChamber sends the prompt through its session control. Copilot Desktop sends it through its
+experimental session management, to live sessions that have it turned on; otherwise the button is
+disabled with that explanation.
 
 Select a row's title to open that session in Copilot Desktop. Rows without a Copilot
 session link, or whose opener reports a failure, show a selectable session ID and a **Copy

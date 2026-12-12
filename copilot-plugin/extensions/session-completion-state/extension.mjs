@@ -56,7 +56,7 @@ if (resolve(here) !== resolve(standalone) && existsSync(join(standalone, "versio
   const handlers = adapter(store, () => session?.sessionId, message => {
     void session.log(message, { level: "warning" });
   }, { setupWarning: skillWarning(skill, version), send: prompt => session.send({ prompt }) });
-  const overview = overviewActions(store);
+  const overview = overviewActions(store, undefined, undefined, () => session?.rpc?.management ?? null);
   const empty = { type: "object", additionalProperties: false };
   session = await joinSession({
     tools: { definitions: handlers.tools },

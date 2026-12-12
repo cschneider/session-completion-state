@@ -10,7 +10,7 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { adapter } from "../.github/extensions/completion/adapter.mjs";
 import { copilotSessionExists, overviewActions } from "../.github/extensions/completion/overview-actions.mjs";
-import { facets, filter } from "../.github/extensions/completion/overview.mjs";
+import { facets, filter, NUDGE_PROMPT } from "../.github/extensions/completion/overview.mjs";
 import { serveOverview } from "../.github/extensions/completion/server.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 
@@ -276,4 +276,83 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   assert.equal((await removal).status(), 200);
   await missing.waitFor({ state: "detached" });
   assert.equal(store.read(archived), null);
+});
+
+function management(peers, { fail = false, accept = () => true } = {}) {
+  const messages = [];
+  return { messages, rpc: () => ({
+    list: async () => {
+      if (fail) throw new Error("Session management is off.");
+      return { sessions: peers };
+    },
+    message: async params => {
+      messages.push(params);
+      return { accepted: accept(params.targetSessionId) };
+    },
+  }) };
+}
+
+test("Copilot nudges reach only live, idle, top-level peers with agent work through session management", async t => {
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  fixture(store);
+  record(store, other, "Rejected work");
+  store.reportSession(other, "copilot", "idle", now);
+  const peer = (sessionId, state = "idle", parentSessionId) => ({ sessionId, name: sessionId, cwd: "/", state, parentSessionId });
+  const live = management([peer(copilot), peer(waiting), peer(archived, "busy"), peer(other)], { accept: id => id !== other });
+  const actions = overviewActions(store, undefined, () => true, live.rpc);
+  assert.deepEqual((await actions.sessions()).sessions.map(({ session, idle, parent }) => [session, idle, parent]),
+    [[copilot, true, null], [waiting, true, null], [archived, false, null], [other, true, null]]);
+  const result = await actions.nudge({ sessions: [copilot, waiting, archived, other, resolved, copilot] });
+  assert.deepEqual(result.nudged.map(item => item.session), [copilot]);
+  assert.deepEqual(result.skipped, [waiting, archived, other, resolved]);
+  assert.deepEqual(live.messages.map(item => item.targetSessionId), [copilot, other]);
+  assert.equal(live.messages[0].message, NUDGE_PROMPT);
+  assert.equal(store.view(copilot).nudgedAt, result.nudged[0].at);
+  await assert.rejects(actions.nudge({ sessions: ["ses_local"] }), /UUID/);
+  await assert.rejects(actions.nudge({ sessions: [] }), /UUID/);
+
+  const child = overviewActions(store, undefined, () => true, management([peer(copilot, "idle", waiting)]).rpc);
+  assert.deepEqual((await child.nudge({ sessions: [copilot] })).skipped, [copilot]);
+  for (const unavailable of [overviewActions(store), overviewActions(store, undefined, undefined, management([], { fail: true }).rpc)]) {
+    assert.match((await unavailable.sessions()).unavailable, /experimental session management/);
+    await assert.rejects(unavailable.nudge({ sessions: [copilot] }), /experimental session management/);
+  }
+});
+
+test("the Copilot overview confirms one nudge for idle agent work and marks the nudged card", async t => {
+  const executablePath = process.env.CHROME_BIN ?? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
+  if (!executablePath) return t.skip("Chromium is unavailable; set CHROME_BIN to run the browser test");
+  const store = openStore(":memory:");
+  t.after(() => store.close());
+  fixture(store);
+  const live = management([{ sessionId: copilot, name: "x", cwd: "/", state: "idle" }]);
+  const overview = await serveOverview(overviewActions(store, () => {}, () => true, live.rpc));
+  t.after(() => overview.close());
+  const disabled = await serveOverview(overviewActions(store, () => {}, () => true));
+  t.after(() => disabled.close());
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(disabled.url);
+  const unavailable = page.getByRole("button", { name: "Re-evaluate and continue (0)" });
+  await unavailable.waitFor();
+  assert.equal(await unavailable.isDisabled(), true);
+  assert.equal(await page.locator("#nudge").getByText(/experimental session management/).isVisible(), true);
+
+  await page.goto(overview.url);
+  const open = page.getByRole("button", { name: "Re-evaluate and continue (1)" });
+  await open.waitFor();
+  await open.click();
+  assert.deepEqual(await page.locator("#nudge li").allTextContents(), ["Check the result"]);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(live.messages.length, 0);
+  await open.click();
+  await page.getByRole("button", { name: "Send to 1" }).click();
+  await page.getByRole("button", { name: "Re-evaluate and continue (0)" }).waitFor();
+  assert.deepEqual(live.messages.map(item => item.targetSessionId), [copilot]);
+  const card = page.locator("#needs-agent article").filter({ hasText: "Check the result" });
+  assert.match(await card.locator(".nudged").textContent(), /^Nudged (just now|\d+ \w+ ago)$/);
 });
