@@ -1607,7 +1607,7 @@
   }
   function classify(view) {
     if (["completed", "abandoned", "not-ours"].includes(view.outcome?.kind)) return "resolved";
-    if (view.orphaned) return "archived";
+    if (view.orphaned || view.sessionState === "archived") return "archived";
     if (view.headline === "waiting-on-others") return "waiting-on-others";
     return view.headline === "needs-user" ? "needs-user" : "needs-agent";
   }

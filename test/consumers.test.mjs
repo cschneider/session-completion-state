@@ -249,6 +249,11 @@ test("the store migrates v1 data, indexes sources, tracks session state and expo
     assert.equal(store.summary("missing"), null);
     assert.equal(store.summary("new").headline, "needs-agent");
     assert.deepEqual(store.changes(1).map(c => c.kind), ["record", "session"]);
+    assert.equal(store.reportSession("new", "opencode", "idle", later), false, "a later turn keeps the session archived");
+    assert.equal(store.reportSession("new", "opencode", "active", later), false);
+    assert.equal(store.view("new").sessionState, "archived");
+    assert.equal(store.reportSession("new", "opencode", "active", later, { unarchive: true }), true);
+    assert.equal(store.reportSession("new", "opencode", "archived", later), true);
     const exported = store.export("new");
     assert.equal(exported.format, "session-completion-state/export");
     assert.equal(exported.history.length, 1);
@@ -431,7 +436,7 @@ test("OpenCode archive and unarchive preserve the record; deletion removes it", 
   process.env.COMPLETION_STATE_DIR = dir;
   const store = openStore(join(dir, "completion.sqlite"));
   const session = "ses_lifecycle";
-  const types = ["session.archived", "session.unarchived", "session.deleted"];
+  const types = ["session.archived", "session.execution.succeeded", "session.unarchived", "session.deleted"];
   const views = [];
   const { host } = fakeOpenCode(async function* (options) {
     for (const type of types.filter(type => options.types.includes(type))) {
@@ -445,9 +450,10 @@ test("OpenCode archive and unarchive preserve the record; deletion removes it", 
       check: "judgment", reason: "Started" }, "agent", now);
     dispose = await plugin.setup(host);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(views.length, 3);
-    assert.deepEqual(views.slice(0, 2).map(view => [view.sessionState, view.orphaned]), [["archived", true], ["active", false]]);
-    assert.equal(views[2], null);
+    assert.equal(views.length, 4);
+    assert.deepEqual(views.slice(0, 3).map(view => [view.sessionState, view.orphaned]),
+      [["archived", true], ["archived", true], ["active", false]], "a turn after archiving keeps the session archived");
+    assert.equal(views[3], null);
     assert.equal(store.changes().at(-1).kind, "deleted");
   } finally {
     dispose?.();

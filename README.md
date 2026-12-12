@@ -98,7 +98,8 @@ machine.
 Run `/completion-overview`, select **Completion overview** in a session's canvas picker, or ask
 Copilot to open it. It groups Copilot session records across projects into **Needs action by me**,
 **Agent work**, **Waiting on others**, **Resolved**, and **Archived with open work**. A session
-that needs you appears once, under **Needs action by me**, even if the agent can also act.
+that needs you appears once, under **Needs action by me**, even if the agent can also act. An
+archived session without a recorded outcome appears under **Archived with open work**.
 Where a directory has been reported, filter by **Repository** (the Git
 root's name, or the working directory's name outside a repository). A Copilot record acquires
 directory metadata the next time its session runs with an SDK that reports it.

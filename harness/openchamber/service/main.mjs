@@ -1090,7 +1090,7 @@ function ownRecords(views, harness) {
 }
 function classify(view2) {
   if (["completed", "abandoned", "not-ours"].includes(view2.outcome?.kind)) return "resolved";
-  if (view2.orphaned) return "archived";
+  if (view2.orphaned || view2.sessionState === "archived") return "archived";
   if (view2.headline === "waiting-on-others") return "waiting-on-others";
   return view2.headline === "needs-user" ? "needs-user" : "needs-agent";
 }
@@ -1354,6 +1354,7 @@ function openStore(path) {
         const current = db.prepare(`SELECT s.harness, s.state, c.directory, c.gitRoot FROM sessions s
           LEFT JOIN session_context c ON c.session=s.session WHERE s.session=?`).get(session);
         const harnessChanged = current?.harness !== harness;
+        if (current?.state === "archived" && state !== "archived" && !context?.unarchive) state = "archived";
         const stateChanged = current?.state !== state;
         const gitRoot = context?.gitRoot ?? null;
         const contextChanged = context?.directory && (context.directory !== current?.directory || gitRoot !== current?.gitRoot);

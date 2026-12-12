@@ -22,6 +22,8 @@ test("overview classification prioritizes outcomes, then orphaned records, then 
   }
   assert.equal(classify({ orphaned: true, headline: "waiting-on-others" }), "archived");
   assert.equal(classify({ orphaned: true, headline: "needs-agent" }), "archived");
+  assert.equal(classify({ sessionState: "archived", orphaned: false, headline: "needs-agent" }), "archived");
+  assert.equal(classify({ sessionState: "archived", outcome: { kind: "completed" } }), "resolved");
   assert.equal(classify({ outcome: null, headline: "waiting-on-others" }), "waiting-on-others");
   assert.equal(classify({ headline: "needs-user" }), "needs-user");
   assert.equal(classify({ headline: "needs-agent" }), "needs-agent");

@@ -64,7 +64,8 @@ async function lifecycle(state, host, signal) {
           if (!signal.aborted) process.emitWarning("Completion could not send an OpenCode continuation: " + error.name);
         });
       } else {
-        state.store.reportSession(session, "opencode", LIFECYCLE[event.type]);
+        state.store.reportSession(session, "opencode", LIFECYCLE[event.type], undefined,
+          event.type === "session.unarchived" ? { unarchive: true } : undefined);
       }
     }
   } catch { /* Tool use still reports active sessions without the event stream. */ }
