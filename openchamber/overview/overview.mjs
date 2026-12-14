@@ -42,11 +42,13 @@ async function refresh() {
       { idle: session.activity === "idle", archived: session.archivedAt != null, parent: session.parentId }]));
     // Subsessions belong to their parent's work; the overview lists only top-level sessions.
     const topLevel = sessions.filter(session => !session.parentId);
+    const titles = new Map(sessions.map(session => [session.id, session.title]));
     const views = [];
     // Stay below the host request size limit even with maximum-length session identifiers.
     const batchSize = 300;
     for (let start = 0; start < topLevel.length; start += batchSize) {
-      views.push(...await readBatch(topLevel.slice(start, start + batchSize).map(session => session.id)));
+      const batch = await readBatch(topLevel.slice(start, start + batchSize).map(session => session.id));
+      views.push(...batch.map(view => titles.get(view.session) ? { ...view, sessionTitle: titles.get(view.session) } : view));
       if (version !== requestVersion) return;
     }
     hasSnapshot = state === "ready" || sessions.length > 0;

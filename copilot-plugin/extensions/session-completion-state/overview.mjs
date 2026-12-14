@@ -103,10 +103,31 @@ export function sourceChips(view, initiating = initiatingSource(view), primaryIn
   return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
 }
 
-export function card(view) {
+const labelName = id => id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
+const sameLabel = (a, b) => a.namespace === b.namespace && a.id === b.id && a.value === b.value;
+
+/** Labels every one of several records carries with the same value; a section shows them once. */
+export function commonLabels(views) {
+  if (views.length < 2) return [];
+  const [first, ...rest] = views;
+  return (first.labels ?? []).filter(label => rest.every(view => view.labels?.some(other => sameLabel(label, other))));
+}
+
+/** A harness-assigned session title, without placeholders the harness gives an unnamed session. */
+function sessionTitleText(text, session) {
+  const value = titleText(text, session);
+  return /^(?:new session|untitled)\b|^(?:child )?session\s*[-–]?\s*\d{4}-\d{2}-\d{2}/i.test(value) ? "" : value;
+}
+
+/**
+ * Card display for one record. `headline` names a label key (`namespace/id`) the overview promotes
+ * next to the title, with an explicit absence marker; `common` lists labels the section shows once.
+ */
+export function card(view, { headline, common = [] } = {}) {
   const initiating = initiatingSource(view);
   const info = sourceInfo(initiating, view.labels);
   const goal = titleText(view.goal, view.session);
+  const sessionTitle = sessionTitleText(view.sessionTitle, view.session);
   const status = titleText(view.status, view.session);
   const firstSentence = sentences.segment(status).containing(0)?.segment.trim() ?? "";
   const updated = Date.parse(view.updatedAt);
@@ -124,9 +145,19 @@ export function card(view) {
   }
   if (view.overdue?.length) badges.push("overdue");
   const nudgedAt = Number.isFinite(Date.parse(view.nudgedAt)) ? view.nudgedAt : undefined;
+  let promoted;
+  if (headline) {
+    const label = (view.labels ?? []).find(item => groupKey(item) === headline);
+    promoted = { name: labelName(headline.slice(headline.indexOf("/") + 1)), value: label?.value ?? null };
+  }
+  const labels = (view.labels ?? []).filter(label => groupKey(label) !== headline && !common.some(item => sameLabel(item, label)))
+    .map(({ namespace, id, value }) => ({ key: `${namespace}/${id}`, name: labelName(id), value }));
   return {
     session: view.session,
-    title: [info.label, title].filter(Boolean).join(" · "),
+    title: sessionTitle || [info.label, title].filter(Boolean).join(" · "),
+    goal: sessionTitle && goal !== sessionTitle ? goal : "",
+    headline: promoted,
+    labels,
     meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
     source: info.type === "none" ? undefined : facetValue("source", info.type),
     updatedAt: view.updatedAt,
