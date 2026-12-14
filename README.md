@@ -43,6 +43,20 @@ New open work automatically reopens the record, even if the user recorded its ou
 happens when a criterion is added or when a recheck makes a settled criterion unresolved.
 The panel has no manual reopen control; the API and CLI support `reopen`.
 
+Both harnesses give the agent the same baseline guidance without a task skill: replace a generic
+intake goal once the scope is verified, reconcile the goal when the agreed scope changes, and use
+the status for routine progress. When the work is identifiable, the agent titles an untitled
+session, or one that still has a title the host reliably reports as its default, with the host's
+own naming facility. It keeps every other title, including names the user chose, and suggests a
+title in its reply when it cannot confirm a default or the host offers no naming facility.
+
+The OpenChamber panel's quick actions only send a request to the session; they never change the
+record themselves. **Reassess completion** asks the agent to review the record against the agreed
+scope and current evidence, correct stale parts, check the title and report genuine blockers,
+keeping approvals and completed work and without authorizing outside changes. **Show proposed
+changes** asks for the proposal in the form that fits the work (mockup, diff, exact draft or scoped
+commands) without applying, approving or publishing it. A criterion's own recheck is unchanged.
+
 Session Completion State complements the
 [session source watcher](https://github.com/cschneider/session-source-watcher). The watcher
 tells a session what happened outside. The session decides whether the update affects a

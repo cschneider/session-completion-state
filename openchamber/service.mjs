@@ -11,11 +11,19 @@ import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
 
 const shortcuts = [
   { id: "status", label: "Status", text: "Are we done? Summarize what's verified, what's still open, and who acts next. Flag any completion criteria that no longer match the work." },
-  { id: "recheck", label: "Recheck", text: "Check again using current evidence. Tell me what changed and whether the previous blocker is gone." },
+  { id: "reassess", label: "Reassess completion", text: "Reassess the completion record. Review it against the scope we agreed and the relevant current evidence. " +
+    "Where the evidence justifies it, correct a stale goal, criteria, verdicts, handoffs or outcome, and check whether the session title can safely be improved. " +
+    "Keep approvals and completed work unless new in-scope evidence warrants reopening. " +
+    "This request does not authorize changes outside the session, such as posting, merging, releasing or deploying. " +
+    "Tell me what you changed and which genuine blockers remain." },
   { id: "continue", label: "Continue", text: "Pick up from where you stopped. Work through the remaining steps you can take and stop only if you hit a blocker or need my decision." },
-  { id: "preview", label: "Show preview", text: "Show me a visual preview of the proposed change before implementing it. Use representative current data where possible." },
+  { id: "proposed-changes", label: "Show proposed changes", text: "Show me the changes you propose, in the form that fits the work: a mockup for a visual change, a diff for code or documents, " +
+    "the exact text of a draft, or the scoped commands and parameters for an operational change. If there is no proposal yet, say so. " +
+    "Do not apply, approve or publish anything." },
   { id: "follow-through", label: "Follow through until live", text: "If this session has a change to ship, carry it through the remaining review, merge, release, or rollout steps that apply. Get any required approvals and verify it's live on the intended target." },
 ];
+// Shortcut ids sent by earlier panels keep working.
+const shortcutAliases = { recheck: "reassess", preview: "proposed-changes" };
 export const CAPABILITIES = { continuation: true, live: false, draftApproval: true, linkedGoals: true, shortcuts };
 const sessionId = "ses[\\w-]{1,160}";
 const sessionPattern = new RegExp(`^${sessionId}$`);
@@ -155,7 +163,8 @@ export function createService({ token, upstream, store, sessions, fetch = global
         if (command.op === "shortcut" || command.op === "approve-draft") {
           requireThat(verified.time?.archived === undefined, "Unarchive this session before sending it a command.");
           if (command.op === "approve-draft") return json(200, { ...await approveDraft(session, command), capabilities: CAPABILITIES });
-          const shortcut = shortcuts.find(item => item.id === command.id);
+          const id = Object.hasOwn(shortcutAliases, command.id) ? shortcutAliases[command.id] : command.id;
+          const shortcut = shortcuts.find(item => item.id === id);
           requireThat(shortcut, "Unknown session shortcut.");
           try {
             await sessions.send(session, shortcut.text);
