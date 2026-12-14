@@ -195,6 +195,9 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   record(store, other, "Decide whether to proceed", { op: "wait", id: "check",
     next: { kind: "user", unblock: "Decision recorded" } });
   store.reportSession(other, "copilot", "idle", now);
+  // A second value for the same key brings up the Labels facet next to the headline selector.
+  store.apply(other, store.view(other).revision, { op: "label", namespace: "session", id: "project-team", value: "Delivery",
+    reason: "Fixture" }, "agent", now);
   store.apply(copilot, 2, { op: "label", namespace: "session", id: "project-team", value: "Platform",
     reason: "Fixture" }, "agent", now);
   store.apply(copilot, 3, { op: "source", id: "runbook", kind: "document", url: "https://example.com/runbook",
@@ -241,6 +244,8 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   assert.equal(await frame.getByLabel("Project", { exact: true }).isVisible(), false);
   await frame.getByLabel("Headline label").selectOption("session/project-team");
   assert.equal(await existing.locator(".headline-label").textContent(), "Platform");
+  assert.equal(await frame.locator("#needs-user .headline-label").textContent(), "Delivery");
+  assert.equal(await frame.locator("#facets summary", { hasText: "Labels" }).isVisible(), true);
   assert.deepEqual(await frame.locator("#groups > section > h2, #groups > details > summary").allTextContents(), [
     "Needs action by me · 1", "Agent work · 1", "Waiting on others · 1", "Resolved · 1", "Archived with open work · 1",
   ]);

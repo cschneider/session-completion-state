@@ -366,10 +366,9 @@ function renderNudge(views) {
   if (focused) container.querySelector(`[data-role=${focused}]`)?.focus();
 }
 
-function renderHeadline(menus, headline) {
+function renderHeadline(headline) {
   const select = $("headline");
-  const keys = [...new Set([...(menus.find(menu => menu.key === "labels")?.groups.map(group => group.key) ?? []),
-    ...visibleRecords.flatMap(view => (view.labels ?? []).map(label => `${label.namespace}/${label.id}`)),
+  const keys = [...new Set([...visibleRecords.flatMap(view => (view.labels ?? []).map(label => `${label.namespace}/${label.id}`)),
     ...(headline ? [headline] : [])])].sort();
   const snapshot = JSON.stringify([keys, headline]);
   if (select.dataset.snapshot !== snapshot) {
@@ -389,7 +388,7 @@ function renderResults() {
   }
   renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, repositoryFacet: host.repositoryFacet }));
   renderSelection(selection);
-  renderHeadline(facetMenus, headline);
+  renderHeadline(headline);
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
   for (const [key, views] of Object.entries(grouped)) {
