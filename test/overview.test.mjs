@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { card, classify, facets, facetValue, filter, NUDGE_PROMPT, nudgeTargets, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
+import { card, classify, commonLabels, facets, facetValue, filter, NUDGE_PROMPT, nudgeTargets, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
 
 test("each overview selects only records explicitly marked for its harness", () => {
   const copilot = { harness: "copilot" };
@@ -228,4 +228,28 @@ test("the overview leaves out subsessions and nudges only idle, top-level agent 
   assert.deepEqual(nudgeTargets(views, sessions).map(view => view.session), ["idle", "stale-nudge"]);
   assert.equal(card({ ...agent("x"), nudgedAt: updatedAt }).nudgedAt, updatedAt);
   assert.equal(card({ ...agent("x"), nudgedAt: "invalid" }).nudgedAt, undefined);
+});
+
+test("cards lead with the session title, a promoted label and only the labels that tell records apart", () => {
+  const team = { namespace: "consumer", id: "team", value: "Platform" };
+  const owner = { namespace: "session", id: "owner", value: "Example Corp" };
+  const view = { session: "ses_one", goal: "Verify the rollout on every region", sessionTitle: "Rollout check",
+    sources: [{ role: "initiating", url: "https://example.atlassian.net/browse/DEMO-12" }], labels: [team, owner] };
+  assert.equal(card(view).title, "Rollout check");
+  assert.equal(card(view).goal, "Verify the rollout on every region");
+  assert.equal(card({ ...view, sessionTitle: "Verify the rollout on every region" }).goal, "");
+  for (const placeholder of ["New session - 2026-01-08T10:00:00.000Z", "Untitled", "ses_one", " "]) {
+    assert.equal(card({ ...view, sessionTitle: placeholder }).title, "DEMO-12 · Verify the rollout on every region");
+    assert.equal(card({ ...view, sessionTitle: placeholder }).goal, "");
+  }
+  assert.equal(card(view).headline, undefined);
+  assert.deepEqual(card(view, { headline: "session/owner" }).headline, { name: "Owner", value: "Example Corp" });
+  assert.deepEqual(card({ ...view, labels: [team] }, { headline: "session/owner" }).headline, { name: "Owner", value: null });
+  assert.deepEqual(card(view, { headline: "session/owner", common: [team] }).labels, []);
+  assert.deepEqual(card(view).labels.map(label => label.key), ["consumer/team", "session/owner"]);
+
+  const other = { ...view, session: "ses_two", labels: [team, { ...owner, value: "Other Corp" }] };
+  assert.deepEqual(commonLabels([view, other]), [team]);
+  assert.deepEqual(commonLabels([view]), []);
+  assert.deepEqual(commonLabels([view, { session: "ses_three" }]), []);
 });

@@ -1,4 +1,4 @@
-import { card, classify, columns, facets, facetValue, filter, recent } from "./overview.mjs";
+import { card, classify, columns, commonLabels, facets, facetValue, filter, recent } from "./overview.mjs";
 import { renderSourceChips } from "./source-chips.mjs";
 
 const $ = id => document.getElementById(id);
@@ -30,8 +30,13 @@ export function showError(message) {
 function preferences() {
   const selection = Object.create(null);
   const expanded = new Set();
+  let headline = "";
   for (const [key, encoded] of new URLSearchParams(hash)) {
     if (key === "harness") continue; // Ignore stale preferences for the retired facet.
+    if (key === "headline") {
+      headline = encoded;
+      continue;
+    }
     if (encoded.startsWith("value:")) {
       const value = encoded.slice(6);
       const choices = selection[key] ??= [];
@@ -40,15 +45,16 @@ function preferences() {
     }
     if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
   }
-  return { selection, expanded };
+  return { selection, expanded, headline };
 }
 
-function savePreferences({ selection, expanded }) {
+function savePreferences({ selection, expanded, headline }) {
   const params = new URLSearchParams();
   for (const [key, values] of Object.entries(selection)) {
     for (const value of values) params.append(key, `value:${value}`);
   }
   for (const key of expanded) params.append("expanded", key);
+  if (headline) params.set("headline", headline);
   restorePreferences(params.toString());
   host.savePreferences?.(hash);
 }
@@ -216,13 +222,28 @@ function removeRecordControls(session) {
   return controls;
 }
 
-function renderRow(view) {
-  const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } = card(view);
+function labelChip({ key, name, value }) {
+  const chip = node("span", "", "chip source-chip label-chip");
+  chip.title = key;
+  chip.append(node("span", name, "source-chip-tag"), node("span", value));
+  return chip;
+}
+
+function renderRow(view, display = {}) {
+  const { session, title, goal, headline, labels, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } =
+    card(view, display);
   const entry = node("article", "", "record-row");
   const tag = node("span", sourceName, "source-tag");
   const text = node("div", "", "record-text");
   const canOpen = !view.sessionMissing && (host.canOpenSession?.(view) ?? true);
-  const heading = node("h3", canOpen ? "" : title);
+  const heading = node("h3", "", "record-heading");
+  if (headline) {
+    const badge = node("span", headline.value ?? `No ${headline.name.toLowerCase()}`,
+      headline.value ? "headline-label" : "headline-label absent");
+    badge.title = headline.value ? headline.name : `No ${headline.name.toLowerCase()} label`;
+    heading.append(badge);
+  }
+  if (!canOpen) heading.append(node("span", title, "record-title-text"));
   text.append(heading);
   if (canOpen) {
     const open = node("button", title, "record-title");
@@ -245,24 +266,23 @@ function renderRow(view) {
     line.title = meta;
     text.append(line);
   }
-  if (view.labels?.length) {
-    const labels = node("div", "", "source-chips");
-    labels.setAttribute("role", "group");
-    labels.setAttribute("aria-label", "Labels");
-    labels.append(node("span", "Labels", "record-metadata-title"));
-    for (const { namespace, id, value } of view.labels) {
-      const chip = node("span", "", "chip source-chip label-chip");
-      const name = id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
-      chip.title = `${namespace}/${id}`;
-      chip.append(node("span", name, "source-chip-tag"), node("span", value));
-      labels.append(chip);
-    }
-    text.append(labels);
-  }
   if (chips.length) {
     text.append(renderSourceChips({ chips, overflow }, { openUrl: host.openUrl, onError: showError,
       expanded: expandedSources.has(session),
       setExpanded: expanded => expanded ? expandedSources.add(session) : expandedSources.delete(session) }));
+  }
+  if (goal || labels.length) {
+    const details = node("details", "", "record-details");
+    details.append(node("summary", "Details"));
+    if (goal) details.append(node("p", goal, "record-goal"));
+    if (labels.length) {
+      const group = node("div", "", "source-chips");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Labels");
+      group.append(node("span", "Labels", "record-metadata-title"), ...labels.map(labelChip));
+      details.append(group);
+    }
+    text.append(details);
   }
   if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
   const footer = node("footer");
@@ -346,8 +366,22 @@ function renderNudge(views) {
   if (focused) container.querySelector(`[data-role=${focused}]`)?.focus();
 }
 
+function renderHeadline(menus, headline) {
+  const select = $("headline");
+  const keys = [...new Set([...(menus.find(menu => menu.key === "labels")?.groups.map(group => group.key) ?? []),
+    ...visibleRecords.flatMap(view => (view.labels ?? []).map(label => `${label.namespace}/${label.id}`)),
+    ...(headline ? [headline] : [])])].sort();
+  const snapshot = JSON.stringify([keys, headline]);
+  if (select.dataset.snapshot !== snapshot) {
+    select.dataset.snapshot = snapshot;
+    select.replaceChildren(new Option("None", ""), ...keys.map(key => new Option(key, key)));
+    select.value = headline;
+  }
+  $("headline-control").hidden = !keys.length;
+}
+
 function renderResults() {
-  const { selection, expanded } = preferences();
+  const { selection, expanded, headline } = preferences();
   const visibleGroups = new Set(Object.keys(columns));
   for (const [key, details] of collapsibleGroups) {
     details.open = expanded.has(key);
@@ -355,10 +389,18 @@ function renderResults() {
   }
   renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, repositoryFacet: host.repositoryFacet }));
   renderSelection(selection);
+  renderHeadline(facetMenus, headline);
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
   for (const [key, views] of Object.entries(grouped)) {
-    $(key).replaceChildren(...(views.length ? views.map(renderRow) : [node("p", "No records", "meta")]));
+    const common = commonLabels(views);
+    const shared = node("div", "", "source-chips section-labels");
+    if (common.length) {
+      shared.append(node("span", "All", "record-metadata-title"), ...common.map(({ namespace, id, value }) =>
+        labelChip({ key: `${namespace}/${id}`, name: id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase()), value })));
+    }
+    const rows = views.map(view => renderRow(view, { headline, common }));
+    $(key).replaceChildren(...(views.length ? [...(common.length ? [shared] : []), ...rows] : [node("p", "No records", "meta")]));
     const suffix = key === "resolved" && host.recentOnly ? " · last 7 days" : "";
     $(`${key}-heading`).textContent = `${columns[key]} · ${views.length}${suffix}`;
   }
@@ -394,6 +436,7 @@ export function resetRecords() {
 export function mountOverview(options) {
   host = options;
   $("refresh").addEventListener("click", host.refresh);
+  $("headline").addEventListener("change", event => savePreferences({ ...preferences(), headline: event.target.value }));
   $("clear").addEventListener("click", event => {
     event.preventDefault();
     savePreferences({ ...preferences(), selection: {} });

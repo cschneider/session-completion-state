@@ -1679,10 +1679,22 @@
     });
     return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
   }
-  function card(view) {
+  var labelName = (id) => id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
+  var sameLabel = (a, b) => a.namespace === b.namespace && a.id === b.id && a.value === b.value;
+  function commonLabels(views) {
+    if (views.length < 2) return [];
+    const [first, ...rest] = views;
+    return (first.labels ?? []).filter((label) => rest.every((view) => view.labels?.some((other) => sameLabel(label, other))));
+  }
+  function sessionTitleText(text, session) {
+    const value = titleText(text, session);
+    return /^(?:new session|untitled)\b|^(?:child )?session\s*[-–]?\s*\d{4}-\d{2}-\d{2}/i.test(value) ? "" : value;
+  }
+  function card(view, { headline, common = [] } = {}) {
     const initiating = initiatingSource(view);
     const info = sourceInfo(initiating, view.labels);
     const goal = titleText(view.goal, view.session);
+    const sessionTitle = sessionTitleText(view.sessionTitle, view.session);
     const status2 = titleText(view.status, view.session);
     const firstSentence = sentences.segment(status2).containing(0)?.segment.trim() ?? "";
     const updated = Date.parse(view.updatedAt);
@@ -1700,9 +1712,18 @@
     }
     if (view.overdue?.length) badges.push("overdue");
     const nudgedAt = Number.isFinite(Date.parse(view.nudgedAt)) ? view.nudgedAt : void 0;
+    let promoted;
+    if (headline) {
+      const label = (view.labels ?? []).find((item) => groupKey(item) === headline);
+      promoted = { name: labelName(headline.slice(headline.indexOf("/") + 1)), value: label?.value ?? null };
+    }
+    const labels = (view.labels ?? []).filter((label) => groupKey(label) !== headline && !common.some((item) => sameLabel(item, label))).map(({ namespace, id, value }) => ({ key: `${namespace}/${id}`, name: labelName(id), value }));
     return {
       session: view.session,
-      title: [info.label, title].filter(Boolean).join(" \xB7 "),
+      title: sessionTitle || [info.label, title].filter(Boolean).join(" \xB7 "),
+      goal: sessionTitle && goal !== sessionTitle ? goal : "",
+      headline: promoted,
+      labels,
       meta: section === "waiting-on-others" && waiting ? `Waiting: ${waiting}` : view.status,
       source: info.type === "none" ? void 0 : facetValue("source", info.type),
       updatedAt: view.updatedAt,
@@ -1860,8 +1881,13 @@
   function preferences() {
     const selection = /* @__PURE__ */ Object.create(null);
     const expanded = /* @__PURE__ */ new Set();
+    let headline = "";
     for (const [key, encoded] of new URLSearchParams(hash)) {
       if (key === "harness") continue;
+      if (key === "headline") {
+        headline = encoded;
+        continue;
+      }
       if (encoded.startsWith("value:")) {
         const value = encoded.slice(6);
         const choices = selection[key] ??= [];
@@ -1870,14 +1896,15 @@
       }
       if (key === "expanded" && collapsibleGroups.has(encoded)) expanded.add(encoded);
     }
-    return { selection, expanded };
+    return { selection, expanded, headline };
   }
-  function savePreferences({ selection, expanded }) {
+  function savePreferences({ selection, expanded, headline }) {
     const params = new URLSearchParams();
     for (const [key, values] of Object.entries(selection)) {
       for (const value of values) params.append(key, `value:${value}`);
     }
     for (const key of expanded) params.append("expanded", key);
+    if (headline) params.set("headline", headline);
     restorePreferences(params.toString());
     host.savePreferences?.(hash);
   }
@@ -2036,13 +2063,29 @@
     controls.append(remove, prompt, confirm, cancel);
     return controls;
   }
-  function renderRow(view) {
-    const { session, title, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } = card(view);
+  function labelChip({ key, name, value }) {
+    const chip = node2("span", "", "chip source-chip label-chip");
+    chip.title = key;
+    chip.append(node2("span", name, "source-chip-tag"), node2("span", value));
+    return chip;
+  }
+  function renderRow(view, display = {}) {
+    const { session, title, goal, headline, labels, meta, badges, chips, overflow, source: sourceName, updatedAt, nudgedAt } = card(view, display);
     const entry = node2("article", "", "record-row");
     const tag = node2("span", sourceName, "source-tag");
     const text = node2("div", "", "record-text");
     const canOpen = !view.sessionMissing && (host.canOpenSession?.(view) ?? true);
-    const heading = node2("h3", canOpen ? "" : title);
+    const heading = node2("h3", "", "record-heading");
+    if (headline) {
+      const badge = node2(
+        "span",
+        headline.value ?? `No ${headline.name.toLowerCase()}`,
+        headline.value ? "headline-label" : "headline-label absent"
+      );
+      badge.title = headline.value ? headline.name : `No ${headline.name.toLowerCase()} label`;
+      heading.append(badge);
+    }
+    if (!canOpen) heading.append(node2("span", title, "record-title-text"));
     text.append(heading);
     if (canOpen) {
       const open = node2("button", title, "record-title");
@@ -2065,20 +2108,6 @@
       line.title = meta;
       text.append(line);
     }
-    if (view.labels?.length) {
-      const labels = node2("div", "", "source-chips");
-      labels.setAttribute("role", "group");
-      labels.setAttribute("aria-label", "Labels");
-      labels.append(node2("span", "Labels", "record-metadata-title"));
-      for (const { namespace, id, value } of view.labels) {
-        const chip = node2("span", "", "chip source-chip label-chip");
-        const name = id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
-        chip.title = `${namespace}/${id}`;
-        chip.append(node2("span", name, "source-chip-tag"), node2("span", value));
-        labels.append(chip);
-      }
-      text.append(labels);
-    }
     if (chips.length) {
       text.append(renderSourceChips({ chips, overflow }, {
         openUrl: host.openUrl,
@@ -2086,6 +2115,19 @@
         expanded: expandedSources.has(session),
         setExpanded: (expanded) => expanded ? expandedSources.add(session) : expandedSources.delete(session)
       }));
+    }
+    if (goal || labels.length) {
+      const details = node2("details", "", "record-details");
+      details.append(node2("summary", "Details"));
+      if (goal) details.append(node2("p", goal, "record-goal"));
+      if (labels.length) {
+        const group = node2("div", "", "source-chips");
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", "Labels");
+        group.append(node2("span", "Labels", "record-metadata-title"), ...labels.map(labelChip));
+        details.append(group);
+      }
+      text.append(details);
     }
     if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
     const footer = node2("footer");
@@ -2165,8 +2207,23 @@
     container.hidden = false;
     if (focused) container.querySelector(`[data-role=${focused}]`)?.focus();
   }
+  function renderHeadline(menus, headline) {
+    const select = $("headline");
+    const keys = [.../* @__PURE__ */ new Set([
+      ...menus.find((menu) => menu.key === "labels")?.groups.map((group) => group.key) ?? [],
+      ...visibleRecords.flatMap((view) => (view.labels ?? []).map((label) => `${label.namespace}/${label.id}`)),
+      ...headline ? [headline] : []
+    ])].sort();
+    const snapshot = JSON.stringify([keys, headline]);
+    if (select.dataset.snapshot !== snapshot) {
+      select.dataset.snapshot = snapshot;
+      select.replaceChildren(new Option("None", ""), ...keys.map((key) => new Option(key, key)));
+      select.value = headline;
+    }
+    $("headline-control").hidden = !keys.length;
+  }
   function renderResults() {
-    const { selection, expanded } = preferences();
+    const { selection, expanded, headline } = preferences();
     const visibleGroups = new Set(Object.keys(columns));
     for (const [key, details] of collapsibleGroups) {
       details.open = expanded.has(key);
@@ -2174,10 +2231,17 @@
     }
     renderFacets(facets(visibleRecords, { visibleGroups, selected: selection, repositoryFacet: host.repositoryFacet }));
     renderSelection(selection);
+    renderHeadline(facetMenus, headline);
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
     for (const [key, views] of Object.entries(grouped)) {
-      $(key).replaceChildren(...views.length ? views.map(renderRow) : [node2("p", "No records", "meta")]);
+      const common = commonLabels(views);
+      const shared = node2("div", "", "source-chips section-labels");
+      if (common.length) {
+        shared.append(node2("span", "All", "record-metadata-title"), ...common.map(({ namespace, id, value }) => labelChip({ key: `${namespace}/${id}`, name: id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase()), value })));
+      }
+      const rows = views.map((view) => renderRow(view, { headline, common }));
+      $(key).replaceChildren(...views.length ? [...common.length ? [shared] : [], ...rows] : [node2("p", "No records", "meta")]);
       const suffix = key === "resolved" && host.recentOnly ? " \xB7 last 7 days" : "";
       $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }
@@ -2208,6 +2272,7 @@
   function mountOverview(options) {
     host = options;
     $("refresh").addEventListener("click", host.refresh);
+    $("headline").addEventListener("change", (event) => savePreferences({ ...preferences(), headline: event.target.value }));
     $("clear").addEventListener("click", (event) => {
       event.preventDefault();
       savePreferences({ ...preferences(), selection: {} });
@@ -2280,10 +2345,12 @@
         { idle: session.activity === "idle", archived: session.archivedAt != null, parent: session.parentId }
       ]));
       const topLevel = sessions.filter((session) => !session.parentId);
+      const titles = new Map(sessions.map((session) => [session.id, session.title]));
       const views = [];
       const batchSize = 300;
       for (let start = 0; start < topLevel.length; start += batchSize) {
-        views.push(...await readBatch(topLevel.slice(start, start + batchSize).map((session) => session.id)));
+        const batch = await readBatch(topLevel.slice(start, start + batchSize).map((session) => session.id));
+        views.push(...batch.map((view) => titles.get(view.session) ? { ...view, sessionTitle: titles.get(view.session) } : view));
         if (version !== requestVersion) return;
       }
       hasSnapshot2 = state === "ready" || sessions.length > 0;

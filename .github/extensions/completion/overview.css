@@ -85,3 +85,14 @@ footer { justify-content: flex-end; font-size: 12px; color: var(--muted); overfl
 .nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; font-size: 13px; }
 .nudge ul { flex-basis: 100%; margin: 0; padding-left: 1.2rem; }
 .nudge .meta { margin: 0; }
+
+.record-heading { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.headline-label {
+  font-size: 12px; font-weight: 700; padding: 0 6px; border-radius: 6px; overflow-wrap: anywhere;
+  background: light-dark(#ddf4ff, #12324f); color: light-dark(#0a3069, #cae8ff);
+}
+.headline-label.absent { font-weight: 500; background: light-dark(#f3f5f7, #222a33); color: var(--muted); }
+.record-details { margin-top: 2px; }
+.record-details > summary { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0; }
+.record-goal { color: var(--muted); margin: 2px 0; }
+.section-labels { margin-bottom: 2px; }
