@@ -2,7 +2,7 @@
 // OpenCode supplies the host; the store is shared with every other harness on this machine.
 import { CompletionError } from "../.github/extensions/completion/core.mjs";
 import { fileURLToPath } from "node:url";
-import { guidanceText, SKILL, SKILL_LINE, START_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
+import { GOAL_LINE, guidanceText, SKILL, TITLE_LINE, SKILL_LINE, START_LINE, sessionApi, skillWarning, TOOL_SPECS } from "../.github/extensions/completion/api.mjs";
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { continueSession } from "./continuation.mjs";
@@ -12,6 +12,8 @@ export { continueSession };
 export const GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - ${START_LINE}
 - Keep the status current and record verdicts with evidence.
+- ${GOAL_LINE}
+- ${TITLE_LINE}
 - Record an outcome only when the criteria support it; a merged change or closed issue alone is not an outcome.
 - ${SKILL_LINE}
 - If completion_read returns guidance, load and follow those instructions when you maintain the record.

@@ -1,5 +1,5 @@
 import { requireThat } from "./core.mjs";
-import { guidanceText, sessionApi, SKILL_LINE, START_LINE, TOOL_SPECS } from "./api.mjs";
+import { BASELINE_LINES, guidanceText, sessionApi, SKILL_LINE, START_LINE, TOOL_SPECS } from "./api.mjs";
 import { stopPolicy } from "./stop.mjs";
 
 export function adapter(store, sessionId, notify, { setupWarning = null, send = null } = {}) {
@@ -52,8 +52,8 @@ export function adapter(store, sessionId, notify, { setupWarning = null, send = 
     idle = false;
     report(id, "active");
     const record = store.read(id);
-    if (!record) return { additionalContext: [START_LINE, SKILL_LINE].join("\n") };
-    return { additionalContext: [SKILL_LINE, guidanceText(record)].filter(Boolean).join("\n") };
+    if (!record) return { additionalContext: [START_LINE, SKILL_LINE, ...BASELINE_LINES].join("\n") };
+    return { additionalContext: [SKILL_LINE, ...BASELINE_LINES, guidanceText(record)].filter(Boolean).join("\n") };
   }
   let run = { count: 0, seen: [] };
   const [readSpec, updateSpec] = TOOL_SPECS;

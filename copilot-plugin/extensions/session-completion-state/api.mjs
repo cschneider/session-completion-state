@@ -7,6 +7,15 @@ export const SKILL_LINE = `Follow the \`${SKILL}\` skill when you create or upda
 export const START_LINE = "When the user gives you work (a task, or an issue, ticket, pull request or document link), " +
   "create the completion record before your first investigation step or change: link the goal source and add the initial criteria. " +
   "Do not wait for a skill or playbook to ask for it.";
+/** Harness-neutral baseline for keeping the goal and session title useful; task skills can add domain rules. */
+export const GOAL_LINE = "Once the scope is verified, replace a generic intake goal with the specific objective using op goal, " +
+  "and reconcile the goal whenever the agreed scope changes. Keep the initiating source's ask, source provenance and any scope the user selected. " +
+  "Use the status for routine progress, not the goal.";
+export const TITLE_LINE = "When the work is identifiable and the session is untitled or still has a title the host reliably reports as its own default, " +
+  "give it a concise, stable title with the host's own session-naming facility: a verified anchoring identifier plus a short subject where one applies. " +
+  "Keep any other title, including names the user chose, even if it looks generic, and do not rename on routine updates. " +
+  "If you cannot confirm the title is a host default or the host offers no naming facility, suggest a title in your reply instead of changing it.";
+export const BASELINE_LINES = [GOAL_LINE, TITLE_LINE];
 
 const object = { type: "object" };
 const string = { type: "string" };

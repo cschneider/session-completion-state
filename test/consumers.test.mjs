@@ -350,6 +350,9 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
     const start = binding.hooks.onSessionStart({ sessionId: "current", source: "new" }).additionalContext;
     assert.match(start, /completion-criteria/);
     assert.match(start, /before your first investigation step/);
+    assert.match(start, /replace a generic intake goal/);
+    assert.match(start, /Keep any other title, including names the user chose/);
+    assert.match(start, /suggest a title in your reply instead/);
     assert.equal(store.changes().length, 0, "sessions without a record are not reported");
     store.seed("current", "board", { guidance: "skill:board-item" }, now);
     assert.equal(store.view("current").harness, null);
@@ -358,6 +361,8 @@ test("the Copilot adapter adds guidance context and reports its session", () => 
     const context = binding.hooks.onUserPromptSubmitted({ sessionId: "current", prompt: "x" }).additionalContext;
     assert.match(context, /completion-criteria/);
     assert.match(context, /skill:board-item/);
+    assert.match(context, /reconcile the goal whenever the agreed scope changes/);
+    assert.match(context, /do not rename on routine updates/);
     assert.equal(binding.hooks.onUserPromptSubmitted({ sessionId: "child", prompt: "x" }), undefined);
     assert.equal(store.view("current").sessionState, "active");
     binding.report("current", "idle");
@@ -392,6 +397,8 @@ test("the OpenCode plugin exposes the shared tools", async () => {
     const system = [];
     fake.hooks[0][1]({ system });
     assert.match(system[0].text, /completion_read/);
+    assert.match(system[0].text, /replace a generic intake goal/);
+    assert.match(system[0].text, /Keep any other title, including names the user chose/);
     assert.deepEqual([...fake.tools.keys()], ["completion_read", "completion_update"]);
     const call = async (name, args, sessionID = "ses_one") => JSON.parse((await fake.tools.get(name).execute(args, { sessionID })).content);
     assert.equal((await call("completion_read", {})).record, null);
@@ -496,6 +503,18 @@ test("the OpenChamber service verifies the OpenCode session before serving the p
     const shortcut = messages.pop();
     assert.equal(shortcut.sessionId, "ses_known");
     assert.match(shortcut.text, /^Are we done\?/);
+    for (const [id, pattern] of [["reassess", /^Reassess the completion record\./], ["recheck", /^Reassess the completion record\./],
+      ["proposed-changes", /^Show me the changes you propose/], ["preview", /^Show me the changes you propose/]]) {
+      const sent = await (await post({ op: "shortcut", id })).json();
+      assert.equal(sent.record, null, "shortcuts only send a request");
+      assert.match(messages.pop().text, pattern);
+    }
+    assert.match(empty.capabilities.shortcuts.find(item => item.id === "reassess").text, /does not authorize changes outside the session/);
+    assert.match(empty.capabilities.shortcuts.find(item => item.id === "proposed-changes").text, /Do not apply, approve or publish/);
+    assert.deepEqual(empty.capabilities.shortcuts.map(item => item.label),
+      ["Status", "Reassess completion", "Continue", "Show proposed changes", "Follow through until live"]);
+    assert.equal((await post({ op: "shortcut", id: "toString" })).status, 400);
+    assert.equal(messages.length, 0);
     const saved = await (await post({ op: "status", status: "From the panel", expectedRevision: 0, reason: "User note" })).json();
     assert.equal(saved.record.status, "From the panel");
     const enabled = await (await post({ op: "automatic", enabled: true, expectedRevision: 1, reason: "Opt in" })).json();
