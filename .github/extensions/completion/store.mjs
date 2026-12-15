@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { initial, initiatingSource, normalizeUrl, requireThat, summarize, transition, view } from "./core.mjs";
+import { initial, initiatingSource, normalizeUrl, requireThat, summarize, tracked, transition, view } from "./core.mjs";
 
 const SCHEMA = 2;
 const SESSION_STATES = ["active", "idle", "archived"];
@@ -70,6 +70,7 @@ export function openStore(path) {
           FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS session_nudge (session TEXT PRIMARY KEY, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_no_record (session TEXT PRIMARY KEY, actor TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL);
       `);
     });
   } catch (error) {
@@ -119,6 +120,7 @@ export function openStore(path) {
       db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record.revision, actor, input.op, input.reason.trim(), now, body);
       db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record.revision, now);
       index(session, record);
+      if (actor !== "host" && tracked(record) && !tracked(previous)) db.prepare("DELETE FROM session_no_record WHERE session=?").run(session);
       onChange?.();
       return { record, changed: true };
     });
@@ -199,6 +201,7 @@ export function openStore(path) {
     deleteRecord(session, now = new Date().toISOString()) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
       const record = transaction(() => {
+        db.prepare("DELETE FROM session_no_record WHERE session=?").run(session);
         const record = read(session);
         if (!record) return null;
         db.prepare("DELETE FROM history WHERE session=?").run(session);
@@ -275,6 +278,30 @@ export function openStore(path) {
         if (changed) notify(session, record.revision);
       }
       return record;
+    },
+    /** The session's "no record needed" mark, or null. */
+    noRecord(session) {
+      const row = db.prepare("SELECT actor, reason, at FROM session_no_record WHERE session=?").get(session);
+      return row ? { ...row } : null;
+    },
+    /** Sets (with a reason) or clears the "no record needed" mark; a session with a record cannot carry it. */
+    setNoRecord(session, actor, reason, now = new Date().toISOString()) {
+      requireThat(validSession(session), "Missing session identifier.");
+      requireThat(reason === null || (typeof reason === "string" && reason.trim().length > 0 && reason.length <= 500),
+        "Give a reason of at most 500 characters.");
+      const changed = transaction(() => {
+        if (reason === null) {
+          if (!db.prepare("DELETE FROM session_no_record WHERE session=?").run(session).changes) return false;
+        } else {
+          requireThat(!tracked(read(session)), "This session already has a completion record.", "invalid");
+          db.prepare(`INSERT INTO session_no_record VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE
+            SET actor=excluded.actor, reason=excluded.reason, at=excluded.at`).run(session, actor, reason.trim(), now);
+        }
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+        return true;
+      });
+      if (changed) notify(session, read(session)?.revision ?? 0);
+      return this.noRecord(session);
     },
     /** Records that the overview asked an idle session to re-evaluate and continue its work. */
     recordNudge(session, now = new Date().toISOString()) {
