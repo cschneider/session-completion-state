@@ -8,6 +8,7 @@ import { classify, NUDGE_PROMPT, ownRecords } from "../.github/extensions/comple
 import { databasePath } from "../.github/extensions/completion/paths.mjs";
 import { openStore } from "../.github/extensions/completion/store.mjs";
 import { stopPolicy } from "../.github/extensions/completion/stop.mjs";
+import { loadReminderSettings } from "../.github/extensions/completion/reminders.mjs";
 
 const shortcuts = [
   { id: "status", label: "Status", text: "Are we done? Summarize what's verified, what's still open, and who acts next. Flag any completion criteria that no longer match the work." },
@@ -24,16 +25,18 @@ const shortcuts = [
 ];
 // Shortcut ids sent by earlier panels keep working.
 const shortcutAliases = { recheck: "reassess", preview: "proposed-changes" };
-export const CAPABILITIES = { continuation: true, live: false, draftApproval: true, linkedGoals: true, shortcuts };
+export const BASE_CAPABILITIES = { continuation: true, live: false, draftApproval: true, linkedGoals: true, shortcuts };
 const sessionId = "ses[\\w-]{1,160}";
 const sessionPattern = new RegExp(`^${sessionId}$`);
 const panelRoute = new RegExp(`^/completion/(${sessionId})(/history)?$`);
 const overviewLimit = 500;
 const linkSessionStates = { "session-archived": "archived", "session-created": "idle", "turn-finished": "idle", "turn-failed": "idle" };
 
-export function createService({ token, upstream, store, sessions, fetch = globalThis.fetch }) {
+export function createService({ token, upstream, store, sessions, fetch = globalThis.fetch, reminders = loadReminderSettings() }) {
   const credential = Buffer.from(`Bearer ${token}`);
-  const api = sessionApi(store);
+  const api = sessionApi(store, reminders.enabled ? { reminders: () => null } : {});
+  // The panel shows the "no record needed" controls only where reminders are on.
+  const CAPABILITIES = { ...BASE_CAPABILITIES, reminders: reminders.enabled };
   const wakeups = new Map();
   async function approveDraft(session, command) {
     const state = api.read(session);

@@ -22,7 +22,7 @@ const string = { type: "string" };
 const strings = { type: "array", items: string };
 const nullableString = { type: ["string", "null"] };
 export const AGENT_OPERATIONS = ["goal", "status", "group", "source", "identity", "label", "criterion", "wait", "recheck", "withdraw",
-  "retire", "move", "verdict", "outcome", "reopen", "draft", "approve-draft", "claim-draft", "finish-draft"];
+  "retire", "move", "verdict", "outcome", "reopen", "draft", "approve-draft", "claim-draft", "finish-draft", "no-record"];
 const reference = { ...object, required: ["source", "anchor"], additionalProperties: false,
   properties: { source: string, anchor: string, revision: string } };
 
@@ -34,7 +34,7 @@ export const TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Order criteria with after on op criterion. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value) and a criterion's deadline with dueAt. Use op label with namespace session for session labels, or a consumer namespace for keys it permits the agent to write.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Order criteria with after on op criterion. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value) and a criterion's deadline with dueAt. Use op label with namespace session for session labels, or a consumer namespace for keys it permits the agent to write. When a session needs no record, op no-record marks it with your reason (clear: true removes the mark); creating a record clears it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 }, op: { ...string, enum: AGENT_OPERATIONS }, reason: string,
       id: string, title: string, summary: string, goal: string, status: string,
@@ -54,6 +54,7 @@ export const TOOL_SPECS = [
       criterionRevision: { type: "integer", minimum: 1 }, result: { ...string, enum: RESULTS }, evidence: string,
       userDecision: { ...string, description: "Op verdict on a manual criterion: the user's own words in this session that decide it, quoted exactly. The user can decide a manual criterion here or in the panel." },
       source: string, anchor: string, replacements: strings,
+      clear: { type: "boolean", description: "Op no-record: remove the session's \"no record needed\" mark instead of setting it." },
       draftText: { ...string, description: "Op draft: attach the exact full text to a pending manual criterion, with url as the exact posting destination. Op approve-draft needs the user's exact chat approval as userDecision; the panel can approve directly. Before sending, claim-draft with the approved criterionRevision; only send after a successful claim. Use finish-draft with the verified post url or with evidence describing the send error." },
     } },
   },
@@ -109,18 +110,25 @@ export function guidanceText(record) {
 }
 
 /** The session-facing application API shared by every harness adapter. */
-export function sessionApi(store, { setupWarning = null } = {}) {
+export function sessionApi(store, { setupWarning = null, reminders = null } = {}) {
   const warnings = record => [...(setupWarning ? [setupWarning] : []), ...recordWarnings(record)];
+  // Reminder fields appear only where an adapter supplies a reminder setup.
+  const extra = session => reminders ? { noRecord: store.noRecord(session), reminders: reminders(session) } : {};
   function read(session) {
     const record = store.read(session);
-    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) }
-      : { record: null, summary: null, guidance: null, warnings: warnings(null) };
+    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record), ...extra(session) }
+      : { record: null, summary: null, guidance: null, warnings: warnings(null), ...extra(session) };
   }
   function update(session, input, actor) {
     if (actor === "agent") requireThat(AGENT_OPERATIONS.includes(input?.op), "This operation is not available to the agent.");
     requireThat(input && typeof input === "object", "Expected a command.");
+    if (input.op === "no-record") {
+      requireThat(typeof input.reason === "string" && input.reason.trim(), "Give a reason.");
+      store.setNoRecord(session, actor, input.clear === true ? null : input.reason);
+      return read(session);
+    }
     const record = store.apply(session, input.expectedRevision, input, actor);
-    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) };
+    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record), ...extra(session) };
   }
   return { read, update, history: session => store.history(session).map(({ record, ...event }) => event) };
 }

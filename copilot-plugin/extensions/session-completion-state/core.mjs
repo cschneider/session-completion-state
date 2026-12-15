@@ -64,6 +64,12 @@ function acting(record) {
   return [...result.values()];
 }
 
+/** Whether a record holds anything the session or user wrote, beyond links the host mirrored. */
+export function tracked(record) {
+  return Boolean(record && (record.criteria.length || record.status || record.goal || record.outcome
+    || record.sources.some(source => source.origin !== "default")));
+}
+
 export function summarize(record, now) {
   const pending = record.criteria.filter(unresolved);
   const kinds = new Set(acting(record).map(c => nextKind(c, now)));

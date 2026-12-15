@@ -33,6 +33,9 @@
     }
     return [...result.values()];
   }
+  function tracked(record) {
+    return Boolean(record && (record.criteria.length || record.status || record.goal || record.outcome || record.sources.some((source) => source.origin !== "default")));
+  }
   function summarize(record, now) {
     const pending = record.criteria.filter(unresolved);
     const kinds = new Set(acting(record).map((c) => nextKind(c, now)));
@@ -679,6 +682,31 @@
       return row;
     }));
   }
+  function renderNoRecord() {
+    const flag = snapshot.noRecord;
+    const block = node2("div", "", "no-record");
+    if (flag) {
+      const by = flag.actor === "user" ? "you" : flag.actor;
+      block.append(node2("h2", "No record needed"), node2("p", `\u201C${flag.reason}\u201D \xB7 set by ${by}`));
+      const track = node2("button", "Track this session");
+      track.type = "button";
+      track.addEventListener("click", () => void runAction(track, {
+        op: "no-record",
+        clear: true,
+        reason: "Cleared the no-record mark in the panel."
+      }));
+      block.append(track);
+    } else {
+      const skip = node2("button", "No record needed");
+      skip.type = "button";
+      skip.addEventListener("click", () => void runAction(skip, {
+        op: "no-record",
+        reason: "Marked as not needing a record in the panel."
+      }));
+      block.append(skip);
+    }
+    $("overview").append(block);
+  }
   function render() {
     const { record, summary } = snapshot;
     $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
@@ -693,8 +721,9 @@
     const sourceRow = $("sources").querySelector(".row");
     sourceRow.replaceChildren();
     $("sources").hidden = true;
+    if (snapshot.capabilities?.reminders && !tracked(record)) renderNoRecord();
     if (!record) {
-      $("overview").append(node2("p", "No completion record yet. Ask the session to track the outcomes for this work."));
+      if (!snapshot.noRecord) $("overview").append(node2("p", "No completion record yet. Ask the session to track the outcomes for this work."));
       return;
     }
     const goal = sessionGoal(record);
@@ -780,7 +809,7 @@
     try {
       const current = await request("/state");
       if (version !== requestVersion) return;
-      const changed = !snapshot || current.record?.revision !== snapshot.record?.revision || current.summary?.overdue.join() !== snapshot.summary?.overdue.join();
+      const changed = !snapshot || current.record?.revision !== snapshot.record?.revision || current.summary?.overdue.join() !== snapshot.summary?.overdue.join() || JSON.stringify(current.noRecord ?? null) !== JSON.stringify(snapshot.noRecord ?? null);
       snapshot = current;
       if (changed) render();
       message($("error"), actionError);

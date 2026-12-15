@@ -52,7 +52,7 @@ true for the work to be done, and what remains**. Each project works without the
 |---|---|---|
 | Outside resources: pull requests, issues, threads | Reads them, detects changes, keeps coverage | Never reads them |
 | Subscriptions | Owns them; the session adds and removes watches | Does not know about or manage watches |
-| Delivery to the session | Sends updates into the conversation | Sends nothing into the conversation on its own |
+| Delivery to the session | Sends updates into the conversation | Sends nothing into the conversation on its own, except opt-in continuation and reminder follow-ups |
 | Intent and completion | Knows nothing about them | Owns goal sources, criteria, status and outcome |
 | A thread or issue that asks for work | Reads it when the session watches it | Records it as a goal source; it may be watched or not |
 | Evidence | Notifies the session of outside changes | Records evidence references supplied by the session or user |
@@ -118,7 +118,7 @@ panel.
 | Harness | Tools and panel | Guidance on later turns | Session state | Continuation |
 | --- | --- | --- | --- | --- |
 | GitHub Copilot | Extension tools; Completion canvas served from a loopback server | Session-start and prompt hooks add it as context | `active` on start and prompts, `idle` when the session goes idle | Opt-in stop gate |
-| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server and mirrors links from the host's session-event feed | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session |
+| OpenCode / OpenChamber | OpenCode server plugin; OpenChamber panel through a host service that verifies the chat on its OpenCode server and mirrors links from the host's session-event feed | The context hook presents the session's guidance before each agent-loop model call, including the first call and calls after compaction; `completion_read` returns it too | `active` on tool use, `idle` after a successful turn, `archived` when archived, `active` when unarchived; deleting the session removes its record | Opt-in synthetic follow-up after a successful turn, or when enabled on an idle session; opt-in reminders |
 
 Once a session is reported archived, it stays archived until the harness reports that it was
 unarchived; a later turn or tool use in the archived session does not clear it. Overviews show
@@ -501,6 +501,28 @@ When the user enables continuation in the panel while the session is idle, the a
 the same gate to a fresh chain at once and sends its follow-up as a new message: Copilot through
 the session's send API, OpenChamber through the host's session-control callback. A
 session that is still running continues at its next turn boundary instead.
+
+### Reminders
+
+Reminders are an opt-in, per-user setting (`reminders` in `settings.json` in the state
+directory), implemented in the OpenCode adapter only. Copilot cannot hide a follow-up prompt and
+keeps its session guidance unchanged.
+
+- The context hook adds a check before the final reply: a one-line record summary and the
+  instruction to revise the record when the turn changed scope, evidence, the next actor or a
+  settled criterion. Without a record, it asks the agent to create one or mark it unneeded.
+- After `session.execution.succeeded`, a turn that called neither completion tool (in
+  `safety-net` mode) or any turn (in `always` mode) gets one queued synthetic message described
+  as **Completion check**. The message carries `completionReminder` metadata; a turn it started
+  never gets another one. Continuation takes precedence; child, archived, failed and interrupted
+  sessions are skipped. Delivery uses the idle message identity to prevent duplicates.
+- **No record needed** is session metadata with actor, reason and time, kept outside the record
+  so the session stays out of overviews and continuation. The agent and the user can both set
+  and clear it; creating a record (anything beyond host-mirrored links) clears it, and deleting
+  the session removes it. While set, no follow-up is sent.
+- A configured organization skill is named alongside `completion-criteria`, which keeps the
+  record mechanics. A record's consumer guidance stays the most specific. The adapter checks the
+  usual skill folders and reports a missing skill through `completion_read`.
 
 ## Checks
 

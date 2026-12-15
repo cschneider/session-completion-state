@@ -162,6 +162,64 @@ Copilot uses its stop hook; OpenCode sends a synthetic follow-up to the same ses
 successful turn. Enabling it while the session is idle sends the first follow-up right away. Both stop when there is no progress or only outside work remains, never grant
 permissions, and request at most four continuations per chain.
 
+### Customize the end-of-turn reminder
+
+Reminders keep the completion record current without waiting for the user to ask. They are
+experimental, OpenCode/OpenChamber only, and off unless your own settings file enables them:
+`settings.json` in the store's directory (see [Store](#store); `COMPLETION_STATE_DIR` applies).
+
+```json
+{ "reminders": { "enabled": true, "mode": "safety-net", "skill": "my-org-completion" } }
+```
+
+| Field | Default | Purpose |
+|---|---|---|
+| `reminders.enabled` | `false` | Turn reminders on for your sessions |
+| `reminders.mode` | `safety-net` | `safety-net` follows up only after a turn that did not read or update the record; `always` follows up after every successful turn |
+| `reminders.skill` | `completion-criteria` | An organization skill used in addition to `completion-criteria`: when a record is needed and what it must contain |
+
+Settings are read when OpenCode and the OpenChamber extension start; restart them after a change.
+
+When enabled:
+
+- Every turn's context asks the agent to check the record against what the turn did before its
+  final reply, with a one-line summary of the record. A session without a record is asked to
+  create one if the turn is work, or to mark that none is needed.
+- A successful turn that left the record unchecked gets one follow-up labelled
+  **Completion check**, asking for a one-line reply. A follow-up never triggers another one, and
+  automatic continuation takes precedence. Child sessions are skipped.
+- A session can be marked **No record needed** with a reason, by the agent
+  (`completion_update` op `no-record`, `clear: true` to remove) or by you in the panel. The panel
+  shows the reason and who set it; **Track this session** clears it, and creating a record
+  clears it too. While marked, the session gets no follow-ups, and each turn's context repeats the
+  reason so the agent can start a record when the work grows.
+- `completion_read` reports the setup, for example
+  `Reminders: on (safety-net) · skills: completion-criteria + my-org-completion (user settings)`.
+  A configured skill that is not installed is reported, and only `completion-criteria` applies.
+
+The plugin looks for the configured skill in `.opencode/skills` and `.claude/skills` of the
+OpenCode server's working directory, in `~/.config/opencode/skills`, `~/.claude/skills`, and in
+installed OpenChamber extensions. A template for an organization skill:
+
+```markdown
+---
+name: my-org-completion
+description: When this organization's sessions need a completion record and what it must contain.
+---
+
+# Completion rules
+
+## When a record is needed
+- Any session that changes code or configuration, posts outside the session, or tracks a decision.
+- Not needed for read-only questions; mark those with op no-record and a reason.
+
+## Required criteria
+- ...
+
+## Evidence
+- ...
+```
+
 The loopback panel and the store are for use on one trusted machine; they are not a security
 boundary against other processes running as your OS user.
 

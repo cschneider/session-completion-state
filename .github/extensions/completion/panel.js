@@ -1,4 +1,4 @@
-import { initiatingSource, view } from "./core.mjs";
+import { initiatingSource, tracked, view } from "./core.mjs";
 import { sourceChips } from "./overview.mjs";
 import { renderSourceChips } from "./source-chips.mjs";
 
@@ -416,6 +416,28 @@ function renderSessionLinks(record) {
   }));
 }
 
+// Reminders: a session without a record can be marked as not needing one, by the user or the agent.
+function renderNoRecord() {
+  const flag = snapshot.noRecord;
+  const block = node("div", "", "no-record");
+  if (flag) {
+    const by = flag.actor === "user" ? "you" : flag.actor;
+    block.append(node("h2", "No record needed"), node("p", `“${flag.reason}” · set by ${by}`));
+    const track = node("button", "Track this session");
+    track.type = "button";
+    track.addEventListener("click", () => void runAction(track, { op: "no-record", clear: true,
+      reason: "Cleared the no-record mark in the panel." }));
+    block.append(track);
+  } else {
+    const skip = node("button", "No record needed");
+    skip.type = "button";
+    skip.addEventListener("click", () => void runAction(skip, { op: "no-record",
+      reason: "Marked as not needing a record in the panel." }));
+    block.append(skip);
+  }
+  $("overview").append(block);
+}
+
 function render() {
   const { record, summary } = snapshot;
   $("automatic-control").hidden = snapshot.capabilities?.continuation === false;
@@ -430,8 +452,9 @@ function render() {
   const sourceRow = $("sources").querySelector(".row");
   sourceRow.replaceChildren();
   $("sources").hidden = true;
+  if (snapshot.capabilities?.reminders && !tracked(record)) renderNoRecord();
   if (!record) {
-    $("overview").append(node("p", "No completion record yet. Ask the session to track the outcomes for this work."));
+    if (!snapshot.noRecord) $("overview").append(node("p", "No completion record yet. Ask the session to track the outcomes for this work."));
     return;
   }
   const goal = sessionGoal(record);
@@ -513,7 +536,8 @@ async function refresh() {
     if (version !== requestVersion) return;
     // OpenChamber polls even when the record is unchanged. Deadlines can change without a write.
     const changed = !snapshot || current.record?.revision !== snapshot.record?.revision ||
-      current.summary?.overdue.join() !== snapshot.summary?.overdue.join();
+      current.summary?.overdue.join() !== snapshot.summary?.overdue.join() ||
+      JSON.stringify(current.noRecord ?? null) !== JSON.stringify(snapshot.noRecord ?? null);
     snapshot = current;
     if (changed) render();
     message($("error"), actionError);

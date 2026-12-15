@@ -58,6 +58,9 @@ function acting(record) {
   }
   return [...result.values()];
 }
+function tracked(record) {
+  return Boolean(record && (record.criteria.length || record.status || record.goal || record.outcome || record.sources.some((source) => source.origin !== "default")));
+}
 function summarize(record, now) {
   const pending = record.criteria.filter(unresolved);
   const kinds = new Set(acting(record).map((c) => nextKind(c, now)));
@@ -717,7 +720,8 @@ var AGENT_OPERATIONS = [
   "draft",
   "approve-draft",
   "claim-draft",
-  "finish-draft"
+  "finish-draft",
+  "no-record"
 ];
 var reference = {
   ...object,
@@ -733,7 +737,7 @@ var TOOL_SPECS = [
   },
   {
     name: "completion_update",
-    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Order criteria with after on op criterion. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value) and a criterion's deadline with dueAt. Use op label with namespace session for session labels, or a consumer namespace for keys it permits the agent to write.",
+    description: "Maintain this session's completion record from the user's request and evidence. Use the current expectedRevision (0 before the first write). When the user's objective changes, use op goal with the new goal text; this updates the panel without changing goal sources. Report outside decisions with wait and an exact unblock condition; use verdict with the evaluated criterionRevision and evidence; for a manual criterion the user decided in this session, add userDecision with their exact words. Record the outcome separately. Order criteria with after on op criterion. Withdraw removes one source reference (id, source, anchor); retire ends a criterion. Mark the criterion for a work item's own end state with endState. Record a source's provider-stable identity with op identity (id = the source's id, identity = the value) and a criterion's deadline with dueAt. Use op label with namespace session for session labels, or a consumer namespace for keys it permits the agent to write. When a session needs no record, op no-record marks it with your reason (clear: true removes the mark); creating a record clears it.",
     parameters: { ...object, required: ["expectedRevision", "op", "reason"], additionalProperties: false, properties: {
       expectedRevision: { type: "integer", minimum: 0 },
       op: { ...string, enum: AGENT_OPERATIONS },
@@ -778,6 +782,7 @@ var TOOL_SPECS = [
       source: string,
       anchor: string,
       replacements: strings,
+      clear: { type: "boolean", description: `Op no-record: remove the session's "no record needed" mark instead of setting it.` },
       draftText: { ...string, description: "Op draft: attach the exact full text to a pending manual criterion, with url as the exact posting destination. Op approve-draft needs the user's exact chat approval as userDecision; the panel can approve directly. Before sending, claim-draft with the approved criterionRevision; only send after a successful claim. Use finish-draft with the verified post url or with evidence describing the send error." }
     } }
   }
@@ -817,17 +822,23 @@ function guidanceText(record) {
   }
   return guidance.join("\n") || null;
 }
-function sessionApi(store, { setupWarning = null } = {}) {
+function sessionApi(store, { setupWarning = null, reminders = null } = {}) {
   const warnings = (record) => [...setupWarning ? [setupWarning] : [], ...recordWarnings(record)];
+  const extra = (session) => reminders ? { noRecord: store.noRecord(session), reminders: reminders(session) } : {};
   function read(session) {
     const record = store.read(session);
-    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) } : { record: null, summary: null, guidance: null, warnings: warnings(null) };
+    return record ? { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record), ...extra(session) } : { record: null, summary: null, guidance: null, warnings: warnings(null), ...extra(session) };
   }
   function update(session, input, actor) {
     if (actor === "agent") requireThat(AGENT_OPERATIONS.includes(input?.op), "This operation is not available to the agent.");
     requireThat(input && typeof input === "object", "Expected a command.");
+    if (input.op === "no-record") {
+      requireThat(typeof input.reason === "string" && input.reason.trim(), "Give a reason.");
+      store.setNoRecord(session, actor, input.clear === true ? null : input.reason);
+      return read(session);
+    }
     const record = store.apply(session, input.expectedRevision, input, actor);
-    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record) };
+    return { record, summary: summarize(record), guidance: guidanceText(record), warnings: warnings(record), ...extra(session) };
   }
   return { read, update, history: (session) => store.history(session).map(({ record, ...event }) => event) };
 }
@@ -937,6 +948,7 @@ function openStore(path) {
           FOREIGN KEY (session) REFERENCES sessions(session) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS session_nudge (session TEXT PRIMARY KEY, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_no_record (session TEXT PRIMARY KEY, actor TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL);
       `);
     });
   } catch (error) {
@@ -984,6 +996,7 @@ function openStore(path) {
       db.prepare("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)").run(session, record2.revision, actor, input.op, input.reason.trim(), now, body);
       db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'record', ?, ?)").run(session, record2.revision, now);
       index(session, record2);
+      if (actor !== "host" && tracked(record2) && !tracked(previous)) db.prepare("DELETE FROM session_no_record WHERE session=?").run(session);
       onChange?.();
       return { record: record2, changed: true };
     });
@@ -1067,6 +1080,7 @@ function openStore(path) {
     deleteRecord(session, now = (/* @__PURE__ */ new Date()).toISOString()) {
       requireThat(typeof session === "string" && session.length > 0 && session.length <= 200, "Missing session identifier.");
       const record = transaction(() => {
+        db.prepare("DELETE FROM session_no_record WHERE session=?").run(session);
         const record2 = read(session);
         if (!record2) return null;
         db.prepare("DELETE FROM history WHERE session=?").run(session);
@@ -1139,6 +1153,32 @@ function openStore(path) {
       }
       return record;
     },
+    /** The session's "no record needed" mark, or null. */
+    noRecord(session) {
+      const row = db.prepare("SELECT actor, reason, at FROM session_no_record WHERE session=?").get(session);
+      return row ? { ...row } : null;
+    },
+    /** Sets (with a reason) or clears the "no record needed" mark; a session with a record cannot carry it. */
+    setNoRecord(session, actor, reason, now = (/* @__PURE__ */ new Date()).toISOString()) {
+      requireThat(validSession(session), "Missing session identifier.");
+      requireThat(
+        reason === null || typeof reason === "string" && reason.trim().length > 0 && reason.length <= 500,
+        "Give a reason of at most 500 characters."
+      );
+      const changed = transaction(() => {
+        if (reason === null) {
+          if (!db.prepare("DELETE FROM session_no_record WHERE session=?").run(session).changes) return false;
+        } else {
+          requireThat(!tracked(read(session)), "This session already has a completion record.", "invalid");
+          db.prepare(`INSERT INTO session_no_record VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE
+            SET actor=excluded.actor, reason=excluded.reason, at=excluded.at`).run(session, actor, reason.trim(), now);
+        }
+        db.prepare("INSERT INTO changes (session, kind, revision, at) VALUES (?, 'session', NULL, ?)").run(session, now);
+        return true;
+      });
+      if (changed) notify(session, read(session)?.revision ?? 0);
+      return this.noRecord(session);
+    },
     /** Records that the overview asked an idle session to re-evaluate and continue its work. */
     recordNudge(session, now = (/* @__PURE__ */ new Date()).toISOString()) {
       requireThat(validSession(session) && read(session), "No completion record for this session.", "missing");
@@ -1167,6 +1207,88 @@ function openStore(path) {
     },
     close: () => db.close()
   };
+}
+
+// .github/extensions/completion/reminders.mjs
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
+var MODES = ["safety-net", "always"];
+var REMINDER_DESCRIPTION = "Completion check";
+var SKILL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+var OFF = { enabled: false, mode: "safety-net", skill: SKILL, source: null, warning: null };
+function skillFolders({ directory, gitRoot, home = homedir2(), extra = [] } = {}) {
+  const roots = [...new Set([directory, gitRoot].filter(Boolean))];
+  return [
+    ...roots.flatMap((root) => [join3(root, ".opencode", "skills"), join3(root, ".claude", "skills")]),
+    join3(home, ".config", "opencode", "skills"),
+    join3(home, ".claude", "skills"),
+    ...extra
+  ];
+}
+function findSkill(name, folders) {
+  return folders.some((folder) => existsSync3(join3(folder, name, "SKILL.md")));
+}
+function loadReminderSettings(directory = stateDirectory()) {
+  const path = join3(directory, "settings.json");
+  let text2;
+  try {
+    text2 = readFileSync2(path, "utf8");
+  } catch {
+    return { ...OFF };
+  }
+  let reminders;
+  try {
+    reminders = JSON.parse(text2)?.reminders;
+  } catch {
+    return { ...OFF, warning: `Completion settings at ${path} are not valid JSON; reminders are off.` };
+  }
+  if (reminders === void 0) return { ...OFF };
+  const valid = reminders && typeof reminders === "object" && !Array.isArray(reminders) && (reminders.enabled === void 0 || typeof reminders.enabled === "boolean") && (reminders.mode === void 0 || MODES.includes(reminders.mode)) && (reminders.skill === void 0 || typeof reminders.skill === "string" && SKILL_NAME.test(reminders.skill));
+  if (!valid) return { ...OFF, warning: `Completion settings at ${path} have an invalid reminders entry; reminders are off.` };
+  return {
+    enabled: reminders.enabled === true,
+    mode: reminders.mode ?? "safety-net",
+    skill: reminders.skill ?? SKILL,
+    source: "user settings",
+    warning: null
+  };
+}
+function extraSkill(settings, folders) {
+  if (!settings.enabled || settings.skill === SKILL) return { skill: null, warning: null };
+  if (folders && !findSkill(settings.skill, folders)) {
+    return { skill: null, warning: `The configured skill ${settings.skill} was not found; using ${SKILL} only.` };
+  }
+  return { skill: settings.skill, warning: null };
+}
+function skillsText(skill) {
+  return skill ? `Follow the \`${SKILL}\` skill for how to maintain the record and the \`${skill}\` skill for when a record is needed and what it must contain.` : `Follow the \`${SKILL}\` skill.`;
+}
+function setupLine(settings, skill = null, warning = null) {
+  if (!settings.enabled) return "Reminders: off";
+  const skills = skill ? `${SKILL} + ${skill}` : SKILL;
+  return `Reminders: on (${settings.mode}) \xB7 skills: ${skills} (${settings.source})${warning ? ` \xB7 ${warning}` : ""}`;
+}
+function recordLine(record) {
+  const current = record.criteria.filter(active);
+  const settled = current.filter((c) => ["met", "waived"].includes(c.state) && !c.recheck).length;
+  const state = record.outcome ? `outcome ${record.outcome.kind}` : `${settled} of ${current.length} criteria settled`;
+  return `Completion record r${record.revision}: ${state}.`;
+}
+function reminderContext(record, flag, skill) {
+  if (record) {
+    return [recordLine(record), "Before your final reply, check the completion record against what this turn did. If the scope, evidence, next actor or anything settled changed, revise the goal, criteria, verdicts or status. " + (record.outcome ? "If a new request reopens or adds work, add criteria for it. " : "") + skillsText(skill)].join("\n");
+  }
+  if (flag) {
+    return `No completion record: marked not needed by the ${flag.actor} (${JSON.stringify(flag.reason)}). If the work has grown beyond that (a change, a posted comment, a pull request, a decision to track), create the record now; that clears the mark. ${skillsText(skill)}`;
+  }
+  return `Before your final reply, decide whether this session needs a completion record. If the turn is work, create one; if it does not need one, record that with completion_update op no-record and a reason. ${skillsText(skill)}`;
+}
+function reminderPolicy({ settings, record, flag, touched, reminded }) {
+  if (!settings.enabled || reminded || record?.outcome) return { kind: "allow" };
+  if (!record && flag) return { kind: "allow" };
+  if (settings.mode === "safety-net" && touched) return { kind: "allow" };
+  return { kind: "remind", reason: record ? "Completion check: read the completion record and revise it if this turn changed the scope, evidence, next actor or anything settled. Reply in one line." : "Completion check: this session has no completion record. Create one if the turn was work, or record that none is needed with completion_update op no-record and a reason. Reply in one line." };
 }
 
 // opencode/continuation.mjs
@@ -1212,8 +1334,40 @@ async function continueSession(state, host, sessionID, signal) {
     resume: true
   }, options);
 }
+async function remindSession(state, host, sessionID, touched, signal) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5e3)]) };
+  const messages = await host.session.context({ sessionID }, options);
+  const idle = messages.at(-1);
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") return;
+  const input = messages.findLast((message) => message.type === "user" || message.type === "synthetic");
+  if (!input || input.metadata?.completionContinuation) return;
+  const session = await host.session.get({ sessionID }, options);
+  if (session.id !== sessionID || session.time.archived !== void 0 || session.parentID || session.outcome !== "succeeded") return;
+  const record = state.store.read(sessionID);
+  const result = reminderPolicy({
+    settings: state.reminders,
+    record: tracked(record) ? record : null,
+    flag: state.store.noRecord(sessionID),
+    touched,
+    reminded: Boolean(input.metadata?.completionReminder)
+  });
+  if (result.kind !== "remind") return;
+  const id2 = `msg_${createHash("sha256").update(`completion-reminder:${sessionID}:${idle.id}`).digest("hex")}`;
+  await host.session.synthetic({
+    sessionID,
+    id: id2,
+    text: result.reason,
+    description: REMINDER_DESCRIPTION,
+    metadata: { completionReminder: true },
+    delivery: "queue",
+    resume: true
+  }, options);
+}
 
 // opencode/plugin.mjs
+import { existsSync as existsSync4, readdirSync } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join4 } from "node:path";
 var GUIDE = `Session Completion State is available. Use completion_read and completion_update to keep this session's completion record: what was asked, the criteria that must be true for the work to be done, who acts next, and how the work ended.
 - ${START_LINE}
 - Keep the status current and record verdicts with evidence.
@@ -1227,19 +1381,44 @@ var SESSION = /^ses[\w-]{1,160}$/;
 var LIFECYCLE = { "session.archived": "archived", "session.unarchived": "active" };
 var DELETED = "session.deleted";
 var SUCCEEDED = "session.execution.succeeded";
+var STARTED = "session.execution.started";
 var shared;
-var VERSION = true ? "0.19.0" : null;
+var VERSION = true ? "0.20.0" : null;
 var SKILL_DIRECTORY = fileURLToPath(new URL(`../skills/${SKILL}`, import.meta.url));
+function extensionSkillFolders(home = homedir3()) {
+  const root = join4(home, ".config", "openchamber", "extensions");
+  try {
+    return readdirSync(root).flatMap((name) => [join4(root, name, "skills"), join4(root, name, "harness", "openchamber", "skills")]).filter((folder) => existsSync4(folder));
+  } catch {
+    return [];
+  }
+}
+function reminderSetup(settings, folders) {
+  const { skill, warning } = extraSkill(settings, folders);
+  return { settings, skill, line: setupLine(settings, skill, warning ?? settings.warning) };
+}
 function open() {
   if (!shared) {
     const store = openStore(databasePath());
-    shared = { store, api: sessionApi(store, { setupWarning: skillWarning(SKILL_DIRECTORY, VERSION) }), hosts: /* @__PURE__ */ new Set() };
+    const reminders = reminderSetup(
+      loadReminderSettings(),
+      skillFolders({ directory: process.cwd(), extra: extensionSkillFolders() })
+    );
+    shared = {
+      store,
+      reminders: reminders.settings,
+      reminderSkill: reminders.skill,
+      touched: /* @__PURE__ */ new Set(),
+      hosts: /* @__PURE__ */ new Set(),
+      api: sessionApi(store, { setupWarning: skillWarning(SKILL_DIRECTORY, VERSION), reminders: () => reminders.line })
+    };
   }
   return shared;
 }
 function run(state, name, session, args) {
   if (typeof session !== "string" || !SESSION.test(session)) return { error: "Unknown OpenCode session.", code: "session" };
   try {
+    state.touched?.add(session);
     const result = name === "completion_read" ? state.api.read(session) : state.api.update(session, args ?? {}, "agent");
     if (state.store.read(session)) state.store.reportSession(session, "opencode", "active");
     return result;
@@ -1250,14 +1429,26 @@ function run(state, name, session, args) {
 }
 async function lifecycle(state, host, signal) {
   try {
-    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), DELETED, SUCCEEDED], signal })) {
+    for await (const event of host.event.subscribe({ types: [...Object.keys(LIFECYCLE), DELETED, SUCCEEDED, STARTED], signal })) {
       const session = event.data?.sessionID;
       if (typeof session !== "string" || !SESSION.test(session)) continue;
       if (event.type === DELETED) {
+        state.touched.delete(session);
         state.store.deleteRecord(session);
         continue;
       }
+      if (event.type === STARTED) {
+        state.touched.delete(session);
+        continue;
+      }
       const record = state.store.read(session);
+      if (event.type === SUCCEEDED && state.reminders.enabled && !(record?.automatic && !record.outcome)) {
+        const touched = state.touched.has(session);
+        state.touched.delete(session);
+        void remindSession(state, host, session, touched, signal).catch((error) => {
+          if (!signal.aborted) process.emitWarning("Completion could not send an OpenCode reminder: " + error.name);
+        });
+      }
       if (!record) continue;
       if (event.type === SUCCEEDED) {
         state.store.reportSession(session, "opencode", "idle");
@@ -1297,8 +1488,8 @@ var plugin_default = {
         const record = typeof sessionID === "string" && SESSION.test(sessionID) ? state.store.read(sessionID) : null;
         if (record) state.store.reportSession(sessionID, "opencode", "active");
         const guidance = guidanceText(record);
-        event.system.push({ type: "text", text: guidance ? `${GUIDE}
-${guidance}` : GUIDE });
+        const reminder = state.reminders.enabled && typeof sessionID === "string" && SESSION.test(sessionID) ? reminderContext(tracked(record) ? record : null, state.store.noRecord(sessionID), state.reminderSkill) : null;
+        event.system.push({ type: "text", text: [GUIDE, guidance, reminder].filter(Boolean).join("\n") });
       });
       await host.tool.transform((editor) => {
         for (const spec of TOOL_SPECS) {
@@ -1322,5 +1513,7 @@ export {
   GUIDE,
   continueSession,
   plugin_default as default,
+  remindSession,
+  reminderSetup,
   run
 };

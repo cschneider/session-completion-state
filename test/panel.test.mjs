@@ -49,6 +49,19 @@ function panelHost() {
   if (withDraft) criterion.draft = { state: "pending", target: "https://example.com/issues/3", text: "Full draft\n\nFooter" };
   if (outcomeKind) record.outcome = { kind: outcomeKind, reason: "An outcome was recorded" };
   globalThis.writes = [];
+  if (params.has("norecord")) {
+    let noRecord = { actor: "agent", reason: "Design question only", at: "2026-01-01" };
+    globalThis.completionHost = {
+      async request(path, command) {
+        if (command) {
+          writes.push(command);
+          noRecord = command.clear ? null : { actor: "user", reason: command.reason, at: "2026-01-02" };
+        }
+        return { record: null, summary: null, noRecord, capabilities: { reminders: !params.has("off") } };
+      },
+    };
+    return;
+  }
   globalThis.completionHost = {
     async request(path, command) {
       if (path !== "/state") throw new Error(`Unexpected request: ${path}`);
@@ -158,6 +171,19 @@ test("Completion panel in an iframe sandboxed with allow-scripts only", async t 
       { op: "verdict", id: "check", result: "met", criterionRevision: 2, expectedRevision: 3,
         evidence: "Approved in the Completion panel.", reason: "Approved in the Completion panel." },
     ]);
+  });
+  await t.test("The no-record mark shows who set it and can be cleared or set", async () => {
+    await page.goto("http://panel.test/?norecord");
+    const frame = page.frameLocator("iframe");
+    await frame.getByText("“Design question only” · set by agent").waitFor();
+    await frame.getByRole("button", { name: "Track this session" }).click();
+    await frame.getByRole("button", { name: "No record needed" }).click();
+    await frame.getByText("set by you").waitFor();
+    assert.deepEqual(await frame.locator("body").evaluate(() => writes.map(({ op, clear }) => ({ op, clear }))),
+      [{ op: "no-record", clear: true }, { op: "no-record", clear: undefined }]);
+    await page.goto("http://panel.test/?norecord&off");
+    await frame.getByText("No completion record yet", { exact: false }).count();
+    assert.equal(await frame.getByRole("button", { name: "Track this session" }).count(), 0);
   });
   await t.test("Recorded outcomes render without a Reopen button", async () => {
     for (const outcome of ["completed", "abandoned", "not-ours"]) {

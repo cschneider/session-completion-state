@@ -23,6 +23,9 @@ small, label { color: var(--muted); }
 .session-goal { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
 .session-goal h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .session-goal p { margin: 0; }
+.no-record { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
+.no-record h2 { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.no-record p { margin: 0 0 6px; }
 .session-goal .muted { color: var(--muted); }
 #quick-actions, #sources, #session-links { margin: 14px 0; }
 :is(#quick-actions, #sources, #session-links) > h2 { font-size: 12px; color: var(--muted); }

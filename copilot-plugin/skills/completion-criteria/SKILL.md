@@ -73,6 +73,14 @@ Check the result of every `completion_update`; on an error, read the record agai
 the record never claims less or more than you reported to the user. Keep `status` to one or two sentences about where the work stands. Use `dueAt` on a criterion that
 has a deadline. Follow any `guidance` the record carries in addition to these rules.
 
+## Sessions that need no record
+
+A read-only question, a quick lookup or an explanation needs no record. When completion
+reminders ask, mark such a session with `op: "no-record"` and a short reason that says why, such
+as "Read-only question about the design". Do not use the mark to skip a record for work: a
+change, a post or comment outside the session, a pull request, or a decision to track always
+gets a record. When the work grows, create the record; that clears the mark.
+
 ## Approving a draft for delivery
 
 When a comment or message needs the user's permission to send, create a separate manual
