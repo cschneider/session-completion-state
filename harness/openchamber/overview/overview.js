@@ -1680,17 +1680,11 @@
     return { chips: chips.slice(0, visibleChipLimit), overflow: chips.slice(visibleChipLimit) };
   }
   var labelName = (id) => id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
-  var sameLabel = (a, b) => a.namespace === b.namespace && a.id === b.id && a.value === b.value;
-  function commonLabels(views) {
-    if (views.length < 2) return [];
-    const [first, ...rest] = views;
-    return (first.labels ?? []).filter((label) => rest.every((view) => view.labels?.some((other) => sameLabel(label, other))));
-  }
   function sessionTitleText(text, session) {
     const value = titleText(text, session);
     return /^(?:new session|untitled)\b|^(?:child )?session\s*[-–]?\s*\d{4}-\d{2}-\d{2}/i.test(value) ? "" : value;
   }
-  function card(view, { headline, common = [] } = {}) {
+  function card(view, { headline } = {}) {
     const initiating = initiatingSource(view);
     const info = sourceInfo(initiating, view.labels);
     const goal = titleText(view.goal, view.session);
@@ -1717,7 +1711,7 @@
       const label = (view.labels ?? []).find((item) => groupKey(item) === headline);
       promoted = { name: labelName(headline.slice(headline.indexOf("/") + 1)), value: label?.value ?? null };
     }
-    const labels = (view.labels ?? []).filter((label) => groupKey(label) !== headline && !common.some((item) => sameLabel(item, label))).map(({ namespace, id, value }) => ({ key: `${namespace}/${id}`, name: labelName(id), value }));
+    const labels = (view.labels ?? []).filter((label) => groupKey(label) !== headline).map(({ namespace, id, value }) => ({ key: `${namespace}/${id}`, name: labelName(id), value }));
     return {
       session: view.session,
       title: sessionTitle || [info.label, title].filter(Boolean).join(" \xB7 "),
@@ -2116,17 +2110,16 @@
         setExpanded: (expanded) => expanded ? expandedSources.add(session) : expandedSources.delete(session)
       }));
     }
-    if (goal || labels.length) {
+    if (labels.length) {
+      const group = node2("div", "", "source-chips record-labels");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Labels");
+      group.append(...labels.map(labelChip));
+      text.append(group);
+    }
+    if (goal) {
       const details = node2("details", "", "record-details");
-      details.append(node2("summary", "Details"));
-      if (goal) details.append(node2("p", goal, "record-goal"));
-      if (labels.length) {
-        const group = node2("div", "", "source-chips");
-        group.setAttribute("role", "group");
-        group.setAttribute("aria-label", "Labels");
-        group.append(node2("span", "Labels", "record-metadata-title"), ...labels.map(labelChip));
-        details.append(group);
-      }
+      details.append(node2("summary", "Details"), node2("p", goal, "record-goal"));
       text.append(details);
     }
     if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
@@ -2234,13 +2227,8 @@
     const grouped = Object.fromEntries(Object.keys(columns).map((key) => [key, []]));
     for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
     for (const [key, views] of Object.entries(grouped)) {
-      const common = commonLabels(views);
-      const shared = node2("div", "", "source-chips section-labels");
-      if (common.length) {
-        shared.append(node2("span", "All", "record-metadata-title"), ...common.map(({ namespace, id, value }) => labelChip({ key: `${namespace}/${id}`, name: id.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase()), value })));
-      }
-      const rows = views.map((view) => renderRow(view, { headline, common }));
-      $(key).replaceChildren(...views.length ? [...common.length ? [shared] : [], ...rows] : [node2("p", "No records", "meta")]);
+      const rows = views.map((view) => renderRow(view, { headline }));
+      $(key).replaceChildren(...views.length ? rows : [node2("p", "No records", "meta")]);
       const suffix = key === "resolved" && host.recentOnly ? " \xB7 last 7 days" : "";
       $(`${key}-heading`).textContent = `${columns[key]} \xB7 ${views.length}${suffix}`;
     }

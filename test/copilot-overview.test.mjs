@@ -237,8 +237,6 @@ test("Copilot overview opens existing sessions and confirms removal of missing s
   const row = frame.getByRole("button", { name: "Check the result" });
   await row.waitFor();
   const existing = frame.locator("article").filter({ hasText: "Check the result" });
-  assert.equal(await existing.getByRole("group", { name: "Labels" }).getByText("Platform").isVisible(), false);
-  await existing.getByText("Details", { exact: true }).click();
   assert.equal(await existing.getByRole("group", { name: "Labels" }).getByText("Platform").isVisible(), true);
   assert.equal(await existing.getByRole("group", { name: "Sources" }).getByText("example.com").isVisible(), true);
   assert.equal(await frame.getByLabel("Project", { exact: true }).isVisible(), false);

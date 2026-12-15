@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { card, classify, commonLabels, facets, facetValue, filter, NUDGE_PROMPT, nudgeTargets, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
+import { card, classify, facets, facetValue, filter, NUDGE_PROMPT, nudgeTargets, ownRecords, recent } from "../.github/extensions/completion/overview.mjs";
 
 test("each overview selects only records explicitly marked for its harness", () => {
   const copilot = { harness: "copilot" };
@@ -245,11 +245,6 @@ test("cards lead with the session title, a promoted label and only the labels th
   assert.equal(card(view).headline, undefined);
   assert.deepEqual(card(view, { headline: "session/owner" }).headline, { name: "Owner", value: "Example Corp" });
   assert.deepEqual(card({ ...view, labels: [team] }, { headline: "session/owner" }).headline, { name: "Owner", value: null });
-  assert.deepEqual(card(view, { headline: "session/owner", common: [team] }).labels, []);
+  assert.deepEqual(card(view, { headline: "session/owner" }).labels.map(label => label.key), ["consumer/team"]);
   assert.deepEqual(card(view).labels.map(label => label.key), ["consumer/team", "session/owner"]);
-
-  const other = { ...view, session: "ses_two", labels: [team, { ...owner, value: "Other Corp" }] };
-  assert.deepEqual(commonLabels([view, other]), [team]);
-  assert.deepEqual(commonLabels([view]), []);
-  assert.deepEqual(commonLabels([view, { session: "ses_three" }]), []);
 });

@@ -1,4 +1,4 @@
-import { card, classify, columns, commonLabels, facets, facetValue, filter, recent } from "./overview.mjs";
+import { card, classify, columns, facets, facetValue, filter, recent } from "./overview.mjs";
 import { renderSourceChips } from "./source-chips.mjs";
 
 const $ = id => document.getElementById(id);
@@ -271,17 +271,16 @@ function renderRow(view, display = {}) {
       expanded: expandedSources.has(session),
       setExpanded: expanded => expanded ? expandedSources.add(session) : expandedSources.delete(session) }));
   }
-  if (goal || labels.length) {
+  if (labels.length) {
+    const group = node("div", "", "source-chips record-labels");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Labels");
+    group.append(...labels.map(labelChip));
+    text.append(group);
+  }
+  if (goal) {
     const details = node("details", "", "record-details");
-    details.append(node("summary", "Details"));
-    if (goal) details.append(node("p", goal, "record-goal"));
-    if (labels.length) {
-      const group = node("div", "", "source-chips");
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", "Labels");
-      group.append(node("span", "Labels", "record-metadata-title"), ...labels.map(labelChip));
-      details.append(group);
-    }
+    details.append(node("summary", "Details"), node("p", goal, "record-goal"));
     text.append(details);
   }
   if (view.sessionMissing && host.removeRecord) text.append(removeRecordControls(session));
@@ -392,14 +391,8 @@ function renderResults() {
   const grouped = Object.fromEntries(Object.keys(columns).map(key => [key, []]));
   for (const view of filter(visibleRecords, selection)) grouped[classify(view)].push(view);
   for (const [key, views] of Object.entries(grouped)) {
-    const common = commonLabels(views);
-    const shared = node("div", "", "source-chips section-labels");
-    if (common.length) {
-      shared.append(node("span", "All", "record-metadata-title"), ...common.map(({ namespace, id, value }) =>
-        labelChip({ key: `${namespace}/${id}`, name: id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase()), value })));
-    }
-    const rows = views.map(view => renderRow(view, { headline, common }));
-    $(key).replaceChildren(...(views.length ? [...(common.length ? [shared] : []), ...rows] : [node("p", "No records", "meta")]));
+    const rows = views.map(view => renderRow(view, { headline }));
+    $(key).replaceChildren(...(views.length ? rows : [node("p", "No records", "meta")]));
     const suffix = key === "resolved" && host.recentOnly ? " · last 7 days" : "";
     $(`${key}-heading`).textContent = `${columns[key]} · ${views.length}${suffix}`;
   }
