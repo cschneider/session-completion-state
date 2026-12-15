@@ -104,14 +104,6 @@ export function sourceChips(view, initiating = initiatingSource(view), primaryIn
 }
 
 const labelName = id => id.replaceAll("-", " ").replace(/^./, first => first.toUpperCase());
-const sameLabel = (a, b) => a.namespace === b.namespace && a.id === b.id && a.value === b.value;
-
-/** Labels every one of several records carries with the same value; a section shows them once. */
-export function commonLabels(views) {
-  if (views.length < 2) return [];
-  const [first, ...rest] = views;
-  return (first.labels ?? []).filter(label => rest.every(view => view.labels?.some(other => sameLabel(label, other))));
-}
 
 /** A harness-assigned session title, without placeholders the harness gives an unnamed session. */
 function sessionTitleText(text, session) {
@@ -121,9 +113,9 @@ function sessionTitleText(text, session) {
 
 /**
  * Card display for one record. `headline` names a label key (`namespace/id`) the overview promotes
- * next to the title, with an explicit absence marker; `common` lists labels the section shows once.
+ * next to the title, with an explicit absence marker.
  */
-export function card(view, { headline, common = [] } = {}) {
+export function card(view, { headline } = {}) {
   const initiating = initiatingSource(view);
   const info = sourceInfo(initiating, view.labels);
   const goal = titleText(view.goal, view.session);
@@ -150,7 +142,7 @@ export function card(view, { headline, common = [] } = {}) {
     const label = (view.labels ?? []).find(item => groupKey(item) === headline);
     promoted = { name: labelName(headline.slice(headline.indexOf("/") + 1)), value: label?.value ?? null };
   }
-  const labels = (view.labels ?? []).filter(label => groupKey(label) !== headline && !common.some(item => sameLabel(item, label)))
+  const labels = (view.labels ?? []).filter(label => groupKey(label) !== headline)
     .map(({ namespace, id, value }) => ({ key: `${namespace}/${id}`, name: labelName(id), value }));
   return {
     session: view.session,

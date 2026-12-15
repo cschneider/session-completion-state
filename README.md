@@ -123,8 +123,8 @@ directory metadata the next time its session runs with an SDK that reports it.
 Each card is headed by the session's title where the harness reports one (OpenChamber), and by
 the record's goal otherwise; a titled card keeps the goal under **Details**. **Headline label**
 promotes one label key, such as a customer or team label, to a badge before every title, and
-cards without that label say so explicitly. Labels every card in a section shares appear once
-above the section; the remaining labels are under each card's **Details**.
+cards without that label say so explicitly. Every card shows its
+other labels directly below its source chips.
 
 ### Re-evaluate and continue
 
